@@ -109,11 +109,6 @@ secret scan; CORS exact origins; helmet; rate limiting.
 ## Deployment
 See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) (Render + Vercel + Atlas + cron-job.org).
 
-## Honest limitations
-Single-instance in-memory connect lock + rate limiter; OSM/Nominatim usage is
-prototype-only; polling not push; helper coordinates approximated publicly;
-seeds are sample data. Not production-hardened for horizontal scale.
-
 ## Screenshots
 Optional — add real captures under `docs/screenshots/` after running the demo (`npm run demo:reset`):
 `landing.png`, `report-wizard.png`, `issue-detail.png`, `map.png`, `local-search.png`,
