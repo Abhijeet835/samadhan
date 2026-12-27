@@ -45,7 +45,7 @@ export default function DuplicateDialog({ duplicate, onClose, onForce, forcing, 
     <Dialog open onClose={onClose} title={t('duplicate.title')}>
       <p className="mb-4 flex items-start gap-1.5 text-sm text-slate-600">
         <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" aria-hidden="true" />
-        {t('duplicate.subtitle', { distance: duplicate.distanceM })}
+        {duplicate.scope === 'GENERAL' ? t('general.duplicate', { topic: duplicate.topic }) : t('duplicate.subtitle', { distance: duplicate.distanceM })}
       </p>
 
       <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">

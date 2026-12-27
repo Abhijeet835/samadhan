@@ -14,6 +14,10 @@ const themes = {
   BROKEN_ROADS: [Construction, 'bg-[#ffeedb] text-[#9d4c1a]'],
   SEWAGE_DRAINAGE: [Waves, 'bg-blue-50 text-blue-800'],
   GARBAGE_MANAGEMENT: [Trash2, 'bg-lime-50 text-lime-800'],
+  EDUCATION_ADMIN: [GraduationCap, 'bg-teal-50 text-teal-800'],
+  SCHOLARSHIPS_BENEFITS: [GraduationCap, 'bg-orange-50 text-orange-800'],
+  GOVERNMENT_SERVICES: [Landmark, 'bg-sky-50 text-sky-800'],
+  PUBLIC_POLICY: [Landmark, 'bg-violet-50 text-violet-800'],
   WATER_ELECTRICITY: [Droplets, 'bg-sky-50 text-sky-800'],
   STRAY_ANIMALS: [PawPrint, 'bg-amber-50 text-amber-800'],
   EDUCATION_INFRA: [GraduationCap, 'bg-violet-50 text-violet-800'],
@@ -34,7 +38,8 @@ export default function IssueCard({ issue: rawIssue }) {
   const { t, i18n } = useTranslation();
   const [failedPhoto, setFailedPhoto] = useState(false);
   const issue = pickIssueText(rawIssue, i18n.language);
-  const place = [issue.location?.city, getStateLabel(issue.location?.state, i18n.language)].filter(Boolean).join(', ') || issue.location?.address;
+  const general = issue.scope === 'GENERAL';
+  const place = general ? issue.topic : [issue.location?.city, getStateLabel(issue.location?.state, i18n.language)].filter(Boolean).join(', ') || issue.location?.address;
   const resolved = ['RESOLVED', 'CLOSED'].includes(issue.status);
   const count = issue.supporterCount ?? 0;
   const target = issue.thresholdTarget;
@@ -55,7 +60,7 @@ export default function IssueCard({ issue: rawIssue }) {
       </div>
       <h3 className="mb-2 mt-5 line-clamp-2 text-[1.18rem] font-bold leading-snug tracking-[-.022em] group-hover:text-primary">{issue.title}</h3>
       {place && <p className="mb-5 flex items-center gap-1.5 text-sm text-muted-foreground">
-        <MapPin size={15} className="shrink-0" aria-hidden="true" /><span className="truncate">{place}</span>
+        {general ? <Landmark size={15} className="shrink-0" aria-hidden="true" /> : <MapPin size={15} className="shrink-0" aria-hidden="true" />}<span className="truncate">{place}</span>
       </p>}
       <div className="mt-auto pt-2">
         {showTarget && <div className="mb-3 h-1.5 overflow-hidden rounded-full bg-[#e8eee9]" aria-hidden="true">

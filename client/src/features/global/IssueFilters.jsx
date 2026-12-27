@@ -3,7 +3,7 @@ import { Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { INDIA_STATES_AND_UTS } from '@/lib/indiaLocations';
-import { ISSUE_CATEGORIES, ISSUE_STATUSES } from './constants';
+import { categoriesFor, ISSUE_STATUSES } from './constants';
 
 export default function IssueFilters({ filters, set, clear }) {
   const { t, i18n } = useTranslation();
@@ -18,25 +18,31 @@ export default function IssueFilters({ filters, set, clear }) {
   const status = filters.resolvedOnly === 'true' ? 'solved' : filters.resolvedOnly === 'false' ? 'open' : filters.status ?? '';
   return (
     <div className="mb-6 space-y-3 rounded-2xl border bg-white p-4">
+      <div className="flex flex-wrap gap-2">
+        {['', 'LOCAL', 'GENERAL'].map(scope => <button type="button" key={scope} className="chip" aria-pressed={(filters.scope || '') === scope}
+          onClick={() => set({ scope, category: '', state: '', city: '' })}>
+          {scope === 'GENERAL' ? t('general.label') : scope === 'LOCAL' ? t('general.local') : t('general.all')}
+        </button>)}
+      </div>
       <div className="grid gap-3 sm:grid-cols-3">
-        <label className="relative block sm:col-span-2">
+        <label className={filters.scope === 'GENERAL' ? 'relative block sm:col-span-3' : 'relative block sm:col-span-2'}>
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-[18px] w-[18px] -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
           <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} maxLength={100}
             placeholder={t('issues.feed.searchPlaceholder')} aria-label={t('issues.feed.searchPlaceholder')} className="field-input pl-10" />
         </label>
-        <select value={filters.state ?? ''} onChange={(e) => set({ state: e.target.value, city: '' })}
+        {filters.scope !== 'GENERAL' && <select value={filters.state ?? ''} onChange={(e) => set({ state: e.target.value, city: '' })}
           aria-label={t('issues.feed.stateAll')} className="field-input">
           <option value="">{t('issues.feed.stateAll')}</option>
           {INDIA_STATES_AND_UTS.map((s) => <option key={s.code} value={s.nameEn}>
             {i18n.language === 'hi' ? s.nameHi : s.nameEn}
           </option>)}
-        </select>
+        </select>}
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <select value={filters.category ?? ''} onChange={(e) => set({ category: e.target.value })}
           aria-label={t('issues.feed.categoryAll')} className="field-input">
           <option value="">{t('issues.feed.categoryAll')}</option>
-          {ISSUE_CATEGORIES.map((key) => <option key={key} value={key}>{t(`issues.categories.${key}`)}</option>)}
+          {categoriesFor(filters.scope).map((key) => <option key={key} value={key}>{t(`issues.categories.${key}`)}</option>)}
         </select>
         <select value={status} onChange={(e) => {
           const value = e.target.value;

@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { CategoryBadge, StatusBadge } from '@/features/global/StatusBadge';
 import Timeline from '@/features/global/Timeline';
 import TransitionPanel from '@/features/global/TransitionPanel';
+import GeneralIssuePanel from '@/features/global/GeneralIssuePanel';
 import SupportPanel from '@/features/global/SupportPanel';
 import SupportersList from '@/features/global/SupportersList';
 import { useIssueSocial } from '@/features/global/useIssueSocial';
@@ -29,7 +30,8 @@ export default function IssueDetailPage() {
   const { t, i18n } = useTranslation();
   const { data, loading, error, transition, reload, applySupport } = useIssueDetail(issueId);
 
-  const shareable = data?.issue?.explosionTriggered && ['ACKNOWLEDGED', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'].includes(data.issue.status);
+  const general = data?.issue?.scope === 'GENERAL';
+  const shareable = (!general || data.issue.allowSocial) && data?.issue?.explosionTriggered && ['ACKNOWLEDGED', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'].includes(data.issue.status);
   const publicPosts = useIssueSocial(shareable ? issueId : null);
 
   async function handleTransition(status, note) {
@@ -71,7 +73,7 @@ export default function IssueDetailPage() {
     <div className="wrap max-w-[1170px] py-8 lg:py-11">
       <Link to="/issues" className="text-link mb-6"><ArrowLeft />{t('issues.detail.backToFeed')}</Link>
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_350px] lg:gap-x-8">
-        <article className="quiet-panel min-w-0 space-y-5 sm:p-8">
+        <article className="quiet-panel min-w-0 space-y-5 break-words sm:p-8">
           <div className="flex flex-wrap items-center gap-3">
             <CategoryIcon category={issue.category} />
             <CategoryBadge category={issue.category} />
@@ -79,9 +81,15 @@ export default function IssueDetailPage() {
           </div>
           <h1 className="section-title text-balance">{issue.title}</h1>
           <p className="text-sm text-muted-foreground">
-            {t('issues.detail.reportedBy', { name: issue.reporterId?.name || '—' })} · {formatTxnDate(issue.createdAt, i18n.language)}
+            {general ? t('general.label') : t('issues.detail.reportedBy', { name: issue.reporterId?.name || '—' })} · {formatTxnDate(issue.createdAt, i18n.language)}
           </p>
           <p className="whitespace-pre-line leading-relaxed">{issue.description}</p>
+          {general && <div className="space-y-3 rounded-xl bg-secondary p-4 text-sm">
+            <h2 className="font-bold text-primary">{issue.topic}</h2>
+            <p className="font-semibold">{t('general.outcome')}</p>
+            <p className="whitespace-pre-line">{issue.desiredOutcome}</p>
+            <p className="border-t pt-2 text-xs">{issue.allowSocial ? t('general.socialYes') : t('general.socialNo')}</p>
+          </div>}
           {issue.photos?.length > 0 && <div className="flex flex-wrap gap-3">
             {issue.photos.map(url => (
               <a href={url} key={url} target="_blank" rel="noopener noreferrer" className="min-w-36 flex-1">
@@ -94,12 +102,13 @@ export default function IssueDetailPage() {
           </p>}
         </article>
         <div className="min-w-0 space-y-5 lg:col-start-2 lg:row-span-2">
+          {visible && general && <GeneralIssuePanel key={issue._id} issue={issue} viewer={viewer} escalation={escalation} reload={reload} />}
           <SupportPanel key={issue._id} issue={issue} viewer={viewer} onSupported={applySupport} onReload={reload} />
           {visible && <EscalationCard escalation={escalation} language={i18n.language} />}
-          <details className="quiet-panel">
+          {!general && <details className="quiet-panel">
             <summary className="cursor-pointer font-semibold text-primary">{t('support.supportersTitle')} ({issue.supporterCount})</summary>
             <SupportersList key={issue._id + '-' + issue.supporterCount} issueId={issue._id} />
-          </details>
+          </details>}
         </div>
         <div className="min-w-0 space-y-5">
           {visible && <ResolutionCard issue={issue} viewer={viewer} onReload={reload} />}
@@ -108,9 +117,9 @@ export default function IssueDetailPage() {
             <Timeline updates={updates} />
           </section>
           {(viewer.isAdmin || viewer.isReporter) && <TransitionPanel issue={issue} viewer={viewer} onTransition={handleTransition} />}
-          <Suspense fallback={<div className="h-[220px] animate-pulse rounded-xl bg-muted" />}>
+          {!general && <Suspense fallback={<div className="h-[220px] animate-pulse rounded-xl bg-muted" />}>
             <IssueLocationMap issue={issue} />
-          </Suspense>
+          </Suspense>}
           {visible && shareable && (
             <>
               <OfficialCampaigns data={publicPosts} />

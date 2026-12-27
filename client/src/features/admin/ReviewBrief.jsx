@@ -41,12 +41,14 @@ export default function ReviewBrief({ issueId }) {
           <ul className="ml-5 list-disc space-y-1">
             {brief.questions.map(q => <li key={q}>{q}</li>)}
             {brief.checks.missing.map(key => <li key={key}>{t(`assistant.detail.${key}`)}</li>)}
-            {!brief.questions.length && !brief.checks.missing.length && <li>{t('review.verify')}</li>}
+            {!brief.questions.length && !brief.checks.missing.length && <li>{brief.checks.general ? t('general.routing') : t('review.verify')}</li>}
             {brief.checks.flags > 0 && <li>{t('ops.flags', { count: brief.checks.flags })}</li>}
-            {!brief.checks.assigned && <li>{t('review.noAuthority')}</li>}
+            {!brief.checks.general && !brief.checks.assigned && <li>{t('review.noAuthority')}</li>}
             {brief.checks.remaining > 0 && <li>{t('review.remaining', { count: brief.checks.remaining })}</li>}
           </ul>
-          <p className="font-semibold">{t(`outreach.${brief.checks.policy}`)}</p>
+          <p className="font-semibold">{brief.checks.general && !brief.checks.requested ? t('general.noRequest')
+            : brief.checks.general && brief.checks.policy === 'TARGET_PENDING' ? t('general.waitContact')
+            : t(`outreach.${brief.checks.policy}`)}</p>
         </div>
       )}
     </section>

@@ -1,3 +1,4 @@
+import { isPreviewAccount } from '../users/sample.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
@@ -85,6 +86,13 @@ afterAll(async () => {
 });
 
 describe('Consumer & Provider roles normalization', () => {
+  it('keeps legacy residents and the built-in preview administrator off the production site', () => {
+    expect(isPreviewAccount({ email: 'consumer@samadhan.local' }, 'production')).toBe(true);
+    expect(isPreviewAccount({ email: 'demo.admin@samadhan.local', role: 'ADMIN' }, 'production')).toBe(true);
+    expect(isPreviewAccount({ email: 'consumer@samadhan.local' }, 'preview')).toBe(false);
+    expect(isPreviewAccount({ email: 'member@school.test' }, 'production')).toBe(false);
+  });
+
   it('registers CONSUMER/PROVIDER directly and maps legacy CITIZEN/HELPER cleanly', async () => {
     const consumerRes = await request(app).post('/api/auth/register').send({
       name: 'Demo Consumer User',
@@ -201,6 +209,34 @@ describe('Direct appointments', () => {
     expect((await Booking.findById(fresh.body.data.booking._id)).status).toBe('EXPIRED');
     expect((await change(providerUser, fresh.body.data.booking._id, 'ACCEPTED')).status).toBe(409);
     expect(await WalletTxn.countDocuments({ bookingId: _id })).toBe(0);
+  });
+
+  it('prevents a customer from reserving two providers at once and frees expired requests on demand', async () => {
+    const customer = await makeFundedUser();
+    const providers = await Promise.all([makeProviderListing(), makeProviderListing()]);
+    const results = await Promise.all(providers.map(p => book(customer, appointment(p.helper))));
+    expect(results.map(r => r.status).sort()).toEqual([201, 409]);
+    const loser = providers[results.findIndex(r => r.status === 409)].helper;
+    expect((await schedule(customer, loser)).body.data.slots[1].available).toBe(false);
+    const { _id } = results.find(r => r.status === 201).body.data.booking;
+    await Booking.updateOne({ _id }, { $set: { respondBy: new Date(Date.now() - 1000) } });
+    expect((await schedule(customer, loser)).body.data.slots[1].available).toBe(true);
+    await book(customer, appointment(loser)).expect(201);
+    expect((await Booking.findById(_id)).status).toBe('EXPIRED');
+    expect(await Notification.countDocuments({ dedupeKey: 'booking:expired:' + _id })).toBe(1);
+  });
+
+  it('rechecks provider hours and service area on acceptance, preserving the original quoted amount', async () => {
+    const customer = await makeFundedUser();
+    const { helper, providerUser } = await makeProviderListing();
+    const { _id } = (await book(customer, appointment(helper))).body.data.booking;
+    const patch = fields => Helper.updateOne({ _id: helper._id }, { $set: fields });
+    await patch({ 'schedule.hours': [14], basePricePaise: 80000 });
+    expect((await change(providerUser, _id, 'ACCEPTED')).body.error.code).toBe('BOOKING_SLOT_INVALID');
+    await patch({ 'schedule.hours': [9], 'serviceLocation.city': 'Mumbai' });
+    expect((await change(providerUser, _id, 'ACCEPTED')).body.error.code).toBe('BOOKING_AREA_INVALID');
+    await patch({ 'serviceLocation.city': 'Bengaluru' });
+    expect((await change(providerUser, _id, 'ACCEPTED')).body.data.booking.amountPaise).toBe(40000);
   });
 
   it('restricts contact and actions by owner and requires customer confirmation before completion', async () => {

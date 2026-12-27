@@ -17,12 +17,13 @@ const authoritySchema = new mongoose.Schema(
         message: 'At least one category is required',
       },
     },
+    scope: { type: String, enum: ['LOCAL', 'GENERAL'], default: 'LOCAL', immutable: true },
     cityKeys: {
       type: [String],
       required: true,
       validate: {
-        validator: (value) => value.length > 0,
-        message: 'At least one city key is required',
+        validator(value) { return this.scope === 'GENERAL' || value.length > 0; },
+        message: 'At least one city key is required for local contacts',
       },
     },
     email: { type: String, required: true, trim: true, lowercase: true, maxlength: 200 },

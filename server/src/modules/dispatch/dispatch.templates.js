@@ -1,3 +1,5 @@
+import { sanitizeText } from '../social/sanitize.js';
+
 // Formal escalation email. Facts only, bilingual (English block then Hindi
 // block). NEVER includes: individual officer names, reporter identity or
 // contacts, money amounts, demands/threats/accusatory language.
@@ -28,7 +30,31 @@ function issueFacts(issue, clientUrl) {
   };
 }
 
+function generalReferral(issue, authority, clientUrl) {
+  // Avoid location fields and third-party identifiers entirely for a referral.
+  const title = sanitizeText(issue.title, 150);
+  const department = sanitizeText(authority?.department || 'Grievance team', 200);
+  const link = clientUrl + '/issues/' + issue._id;
+  const bodyText = [
+    'For the attention of ' + department, '',
+    'A community member has asked for a review. The following is their account and has not been independently verified.',
+    'एक सदस्य ने समीक्षा का अनुरोध किया है। नीचे उनका विवरण है, जिसकी स्वतंत्र पुष्टि नहीं हुई है।', '',
+    title, sanitizeText(issue.topic, 120), '', sanitizeText(issue.description, 2000), '',
+    'Requested outcome / अपेक्षित समाधान', sanitizeText(issue.desiredOutcome, 400), '',
+    'Reported on / रिपोर्ट की तारीख  ' + new Date(issue.createdAt).toISOString().slice(0, 10),
+    'Supporters / समर्थक  ' + issue.supporterCount, link, '',
+    'Please share any public update or the appropriate channel for follow-up. Please do not include personal records.',
+    'कृपया कोई सार्वजनिक जानकारी या आगे की कार्रवाई का सही माध्यम बताएँ। व्यक्तिगत रिकॉर्ड साझा न करें।', '',
+    'Samadhan is an independent community platform. This email does not constitute an official filing.',
+    'समाधान एक स्वतंत्र सामुदायिक मंच है। इस ईमेल से कोई आधिकारिक शिकायत दर्ज नहीं होती।',
+  ].join('\n');
+  const bodyHtml = '<div style="font:15px/1.6 Arial,sans-serif;max-width:640px">' +
+    escapeHtml(bodyText).replace(/\n/g, '<br>').replace(escapeHtml(link), '<a href="' + escapeHtml(link) + '">' + escapeHtml(link) + '</a>') + '</div>';
+  return { subject: 'Request for review — ' + title, bodyText, bodyHtml };
+}
+
 export function renderEscalationEmail({ issue, authority, clientUrl }) {
+  if (issue.scope === 'GENERAL') return generalReferral(issue, authority, clientUrl);
   const f = issueFacts(issue, clientUrl);
   const department = authority?.department ?? 'Civic Grievance Redressal';
   const subject = `Community issue escalation: ${f.title}`;

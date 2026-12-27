@@ -67,7 +67,7 @@ export async function ogPage(req, res) {
     const issue = await Issue.findById(id).lean();
 
     // Missing or REJECTED → neutral 404 with noindex
-    if (!issue || issue.status === 'REJECTED') {
+    if (!issue || issue.isSample || issue.status === 'REJECTED') {
       return res.status(404).send(notFoundHtml);
     }
     
@@ -221,7 +221,7 @@ export async function ogPage(req, res) {
   
   <div class="info">
     <strong>Category</strong> ${escapeHtml(issue.category.toLowerCase().replaceAll('_', ' '))}<br>
-    <strong>Location:</strong> ${escapeHtml([content.location.city, content.location.state, 'India'].filter(Boolean).join(', '))}<br>
+    ${content.scope === 'GENERAL' ? '<strong>Topic</strong> ' + escapeHtml(content.topic) : '<strong>Location</strong> ' + escapeHtml([content.location.city, content.location.state, 'India'].filter(Boolean).join(', '))}<br>
     <strong>Community Support:</strong> ${issue.supporterCount} ${issue.supporterCount === 1 ? 'person' : 'people'}
     ${issue.resolution?.organizationName ? `<br><strong>Solved By:</strong> ${escapeHtml(issue.resolution.organizationName)} (${escapeHtml(issue.resolution.solverType || '')})` : ''}
   </div>

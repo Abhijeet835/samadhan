@@ -82,7 +82,12 @@ function ModerationPage({ issueId }) {
           <span className="text-sm text-muted-foreground">{t(`issues.categories.${issue.category}`)}</span>
         </div>
         <h1 className="mb-2 mt-4 font-display text-[28px] font-semibold leading-tight tracking-tight">{issue.title}</h1>
-        <p className="text-sm text-muted-foreground">{[issue.location?.address, issue.location?.city, issue.location?.state, formatTxnDate(issue.createdAt, i18n.language)].filter(Boolean).join(' · ')}</p>
+        {issue.scope === 'GENERAL' && <div className="space-y-2 rounded-xl bg-secondary p-4 text-sm">
+          <p className="font-semibold">{issue.reviewRequestedAt ? t('issues.timeline.reviewRequested') : t('general.noRequest')}</p>
+          <p>{t('general.outcome')} · {issue.desiredOutcome}</p>
+          <p>{issue.allowSocial ? t('general.socialYes') : t('general.socialNo')}</p>
+        </div>}
+        <p className="text-sm text-muted-foreground">{[issue.topic, issue.location?.address, issue.location?.city, issue.location?.state, formatTxnDate(issue.createdAt, i18n.language)].filter(Boolean).join(' · ')}</p>
         <p className="my-4 whitespace-pre-line leading-relaxed">{issue.description}</p>
         {!!issue.photos?.length && <div className="mb-4 flex flex-wrap gap-2">
           {issue.photos.map((url, index) => <a key={url} href={url} target="_blank" rel="noreferrer">
@@ -122,12 +127,14 @@ function ModerationPage({ issueId }) {
                   <select className="field-input min-w-0 flex-1 basis-52" value={assignment} disabled={busy || !authorities}
                     aria-label={t('admin.authority')} onChange={e => setAssignment(e.target.value)}>
                     <option value="">{t('admin.unassigned')}</option>
-                    {authorities?.filter(a => a.isActive && !a.isFallback).map(a => <option key={a._id} value={a._id}>{name(a)}</option>)}
+                    {authorities?.filter(a => a.isActive && !a.isFallback && !a.sampleInbox && (issue.scope === 'GENERAL'
+                      ? a.scope === 'GENERAL' && (a.categories.includes(issue.category) || a.categories.includes('*'))
+                      : a.scope !== 'GENERAL')).map(a => <option key={a._id} value={a._id}>{name(a)}</option>)}
                   </select>
                   <Button variant="outline" disabled={busy || assignment === (authority?._id || '')}
                     onClick={() => act(() => api.patch(endpoint + '/authority', { authorityId: assignment || null }))}>{t('common.save')}</Button>
                 </div>
-                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{t('review.routing')}</p>
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{issue.scope === 'GENERAL' ? t('general.routing') : t('review.routing')}</p>
                 {authority && <div className="mt-5 border-t pt-4">
                   <label className="form-label">{t('admin.replyPlaceholder')}
                     <textarea className="field-input mt-2 font-normal" value={reply} rows={3} maxLength={1000} onChange={e => setReply(e.target.value)} />

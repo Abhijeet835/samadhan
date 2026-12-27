@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { env } from '../../config/env.js';
 import { requireOwnedImages } from '../uploads/uploads.service.js';
 import IssueArea from './issueArea.model.js';
+import { generalKey } from './generalIssue.service.js';
+import { assertNoPrivateDetails } from '../../utils/privateDetails.js';
 
 import Issue, {
   ISSUE_CATEGORIES,
@@ -53,8 +55,11 @@ export function getAllowedTransitions(status) {
 }
 
 // Phase 8B B8: community flags NEVER auto-hide issues (money is involved).
+// Legacy examples remain available for admins and the original owner.
+const realReports = { isSample: { $ne: true } };
+
 export async function flagIssue({ userId, issueId, reason, comment }) {
-  const issue = await Issue.findById(issueId);
+  const issue = await Issue.findOne({ _id: issueId, ...realReports });
   if (!issue) throw new ApiError('Issue not found.', 404, 'ISSUE_NOT_FOUND');
   if (['CLOSED', 'REJECTED'].includes(issue.status)) throw new ApiError('Cannot flag a terminal issue.', 409, 'ISSUE_NOT_OPEN');
   if (String(issue.reporterId) === String(userId)) throw new ApiError('You cannot flag your own issue.', 409, 'CANNOT_FLAG_OWN_ISSUE');
@@ -79,28 +84,31 @@ function areaKeys(category, [lng, lat], radiusM) {
     `${category}:${x}:${y + 1}`, `${category}:${x + 1}:${y + 1}`].sort();
 }
 
-async function checkNearby({ category, coordinates, radiusM, days, reporterId, session, keys }) {
+async function checkSimilar({ category, coordinates, key, radiusM, days, reporterId, session, keys }) {
   await IssueArea.updateMany({ _id: { $in: keys } }, { $inc: { revision: 1 } }, { session });
   const cutoff = new Date(Date.now() - days * 86400_000);
   const duplicate = await Issue.findOne({
-    category, status: { $in: SUPPORTABLE_STATUSES }, createdAt: { $gte: cutoff },
-    location: { $geoWithin: { $centerSphere: [coordinates, radiusM / 6371000] } },
+    ...realReports, category, status: { $in: SUPPORTABLE_STATUSES }, createdAt: { $gte: cutoff },
+    ...(key ? { generalKey: key } : { location: { $geoWithin: { $centerSphere: [coordinates, radiusM / 6371000] } } }),
   }).sort({ supporterCount: -1, createdAt: -1 }).session(session).lean();
   if (!duplicate) return;
 
   const support = await IssueSupport.exists({ issueId: duplicate._id, userId: reporterId }).session(session);
-  const [lng, lat] = duplicate.location.coordinates;
-  const dx = (lng - coordinates[0]) * Math.cos(lat * Math.PI / 180);
-  const dy = lat - coordinates[1];
+  let distanceM;
+  if (!key) {
+    const [lng, lat] = duplicate.location.coordinates;
+    const dx = (lng - coordinates[0]) * Math.cos(lat * Math.PI / 180);
+    distanceM = Math.round(Math.hypot(dx, lat - coordinates[1]) * 111195);
+  }
   const existingIssue = {
     _id: duplicate._id, title: duplicate.title, titleHi: duplicate.titleHi,
     category: duplicate.category, status: duplicate.status, supporterCount: duplicate.supporterCount,
-    photos: duplicate.photos?.slice(0, 1), distanceM: Math.round(Math.hypot(dx, dy) * 111195),
+    photos: duplicate.photos?.slice(0, 1), distanceM, scope: duplicate.scope || 'LOCAL', topic: duplicate.topic,
     createdAt: duplicate.createdAt, hasSupported: !!support,
     isReporter: String(duplicate.reporterId) === String(reporterId),
     canSupport: !support && duplicate.issueType !== 'POOL_FUNDS',
   };
-  throw new ApiError('A similar report already exists nearby.', 409, 'DUPLICATE_FOUND', { existingIssue });
+  throw new ApiError('A similar report already exists.', 409, 'DUPLICATE_FOUND', { existingIssue });
 }
 
 function keyConflict() {
@@ -132,8 +140,11 @@ export async function createIssue({ reporterId, data }) {
   }
   assertNoContactInfo({ ...fields, ...fields.location });
   await requireOwnedImages(reporterId, fields.photos);
-  const coordinates = fields.location.coordinates;
-  const keys = areaKeys(fields.category, coordinates, radiusM);
+  const isGeneral = fields.scope === 'GENERAL';
+  if (isGeneral) assertNoPrivateDetails(fields.topic, fields.desiredOutcome, fields.title, fields.titleHi, fields.description, fields.descriptionHi);
+  const coordinates = fields.location?.coordinates;
+  const key = isGeneral ? generalKey(fields) : null;
+  const keys = key ? ['general:' + key] : areaKeys(fields.category, coordinates, radiusM);
   if (!force) {
     await IssueArea.bulkWrite(keys.map((_id) => ({
       updateOne: { filter: { _id }, update: { $setOnInsert: { revision: 0 } }, upsert: true },
@@ -144,12 +155,12 @@ export async function createIssue({ reporterId, data }) {
   try {
     result = await mongoose.connection.transaction(async (session) => {
       if (!force) {
-        await checkNearby({ category: fields.category, coordinates, radiusM, days, reporterId, session, keys });
+        await checkSimilar({ category: fields.category, coordinates, key, radiusM, days, reporterId, session, keys });
       }
       const [issue] = await Issue.create([{
         ...fields, reporterId, outreachDemo: Boolean(demo || env.nodeEnv === 'preview'), supporterCount: 1, thresholdTarget: thresholds[fields.importance],
         issueLang: hasDevanagari(fields.title) || language === 'hi' || issueLang === 'hi' ? 'hi' : 'en',
-        location: { type: 'Point', coordinates, ...pickAddress(fields.location) },
+        ...(isGeneral ? { generalKey: key } : { location: { type: 'Point', coordinates, ...pickAddress(fields.location) } }),
       }], { session });
       await IssueSupport.create([{
         issueId: issue._id, userId: reporterId, amountPaise: 0, isReporter: true, requestKey, requestHash,
@@ -169,6 +180,7 @@ export async function createIssue({ reporterId, data }) {
     throw error;
   }
   if (result.claimed) void processCampaign(result.issue._id);
+  delete result.issue.generalKey;
   return { issue: result.issue, idempotent: false };
 }
 
@@ -211,11 +223,11 @@ export async function supportIssue({ issueId, userId, idempotencyKey: requestKey
   try {
     result = await mongoose.connection.transaction(async (session) => {
       const issue = await Issue.findOneAndUpdate({
-        _id: issueId, status: { $in: SUPPORTABLE_STATUSES }, issueType: { $ne: 'POOL_FUNDS' },
+        _id: issueId, ...realReports, status: { $in: SUPPORTABLE_STATUSES }, issueType: { $ne: 'POOL_FUNDS' },
         reporterId: { $ne: userId },
       }, { $inc: { supporterCount: 1 } }, { session, returnDocument: 'after' });
       if (!issue) {
-        const current = await Issue.findById(issueId).select('status reporterId').session(session);
+        const current = await Issue.findOne({ _id: issueId, ...realReports }).select('status reporterId').session(session);
         if (!current) throw new ApiError('Issue not found.', 404, 'ISSUE_NOT_FOUND');
         if (SUPPORTABLE_STATUSES.includes(current.status) && String(current.reporterId) === String(userId)) {
           throw new ApiError('Your report already counts as support.', 409, 'ALREADY_SUPPORTED');
@@ -265,8 +277,9 @@ export async function listIssues(query) {
     sort = 'latest',
   } = query;
 
-  const filter = { status: { $ne: 'REJECTED' } };
+  const filter = { ...realReports, status: { $ne: 'REJECTED' } };
   const andClauses = [];
+  if (query.scope) filter.scope = query.scope === 'GENERAL' ? 'GENERAL' : { $ne: 'GENERAL' };
   if (category) filter.category = normalizeIssueCategory(category);
   if (status && status !== 'REJECTED') filter.status = status;
   if (issueType) filter.issueType = issueType;
@@ -290,6 +303,8 @@ export async function listIssues(query) {
       $or: [
         { title: rx },
         { titleHi: rx },
+        { topic: rx },
+        { desiredOutcome: rx },
         { description: rx },
         { descriptionHi: rx },
         { 'location.city': rx },
@@ -357,7 +372,7 @@ export async function getIssuesMap({ west, south, east, north, category, status,
   const statuses = status
     ? status.split(',').map((s) => s.trim()).filter((s) => MAP_OPEN_STATUSES.includes(s))
     : ['ACTIVE', 'ACKNOWLEDGED', 'IN_PROGRESS'];
-  const filter = { status: { $in: statuses.length ? statuses : ['ACTIVE', 'ACKNOWLEDGED', 'IN_PROGRESS'] } };
+  const filter = { ...realReports, scope: { $ne: 'GENERAL' }, status: { $in: statuses.length ? statuses : ['ACTIVE', 'ACKNOWLEDGED', 'IN_PROGRESS'] } };
   if (category) filter.category = category;
   if (Number(minTier) > 0) filter.explosionTriggered = true;
   if (Number(minTier) > 1) filter.tier = { $gte: Number(minTier) };
@@ -413,7 +428,7 @@ export async function getIssueDetail(issueId, viewer) {
   }
 
   const isAdmin = viewer?.role === 'ADMIN';
-  if (issue.status === 'REJECTED' && !isAdmin && String(issue.reporterId?._id ?? issue.reporterId) !== String(viewer?.userId)) {
+  if ((issue.isSample || issue.status === 'REJECTED') && !isAdmin && String(issue.reporterId?._id ?? issue.reporterId) !== String(viewer?.userId)) {
     throw new ApiError('Issue not found.', 404, 'ISSUE_NOT_FOUND');
   }
 
@@ -436,9 +451,11 @@ export async function getIssueDetail(issueId, viewer) {
   const isPool = issue.issueType === 'POOL_FUNDS';
   const canSupport = !!viewer && !isPool && !viewerSupport && SUPPORTABLE_STATUSES.includes(issue.status);
   if (!isAdmin) {
-    if (issue.reporterId) issue.reporterId = { name: toDisplayName(issue.reporterId.name) };
+    if (issue.scope === 'GENERAL') delete issue.reporterId;
+    else if (issue.reporterId) issue.reporterId = { name: toDisplayName(issue.reporterId.name) };
     for (const row of updates) {
-      if (row.actorId) row.actorId = { name: toDisplayName(row.actorId.name) };
+      if (issue.scope === 'GENERAL') delete row.actorId;
+      else if (row.actorId) row.actorId = { name: toDisplayName(row.actorId.name) };
       delete row.idempotencyKey;
     }
   }
@@ -453,6 +470,8 @@ export async function getIssueDetail(issueId, viewer) {
       hasSupported: !!viewerSupport,
       autoCloseDays: windowDays,
       canSupport,
+      canEscalate: issue.scope === 'GENERAL' && !!viewer && reporterId === String(viewer.userId) &&
+        !issue.reviewRequestedAt && SUPPORTABLE_STATUSES.includes(issue.status),
       canReopen:
         issue.status === 'RESOLVED' &&
         reporterId === String(viewer?.userId) &&
@@ -491,9 +510,10 @@ export async function transitionIssue(issueId, newStatus, actor, note = '', reso
         throw new ApiError('Explain the rejection in at least 10 characters.', 400, 'VALIDATION_ERROR');
       }
       assertNoContactInfo({ note });
+      if (issue.scope === 'GENERAL') assertNoPrivateDetails(note, resolution?.organizationName, resolution?.departmentOrLead, resolution?.resolutionDetails, resolution?.impactSummary);
 
       const set = { status: newStatus };
-      if (issue.explosionTriggered && ['ACKNOWLEDGED', 'IN_PROGRESS'].includes(newStatus)) set.campaignDueAt = new Date();
+      if ((issue.explosionTriggered || issue.reviewRequestedAt) && ['ACKNOWLEDGED', 'IN_PROGRESS'].includes(newStatus)) set.campaignDueAt = new Date();
       if (newStatus === 'RESOLVED') {
         set.resolvedAt = new Date();
         if (resolution) set.resolution = { ...resolution, resolvedAt: set.resolvedAt };
@@ -559,7 +579,7 @@ export async function transitionIssue(issueId, newStatus, actor, note = '', reso
     await session.endSession();
   }
 
-  if (result?.explosionTriggered && ['ACKNOWLEDGED', 'IN_PROGRESS'].includes(result.status)) {
+  if ((result?.explosionTriggered || result?.reviewRequestedAt) && ['ACKNOWLEDGED', 'IN_PROGRESS'].includes(result.status)) {
     void processCampaign(issueId);
   }
   // Best-effort remote deletes AFTER commit — never block refunds.
@@ -666,16 +686,19 @@ function validateTransition(issue, newStatus, actor, windowDays) {
  * REJECTED issues follow the same visibility rule as the detail endpoint.
  */
 export async function listSupporters(issueId, viewer, { page = 1, limit = 20 } = {}) {
-  const issue = await Issue.findById(issueId).select('status reporterId').lean();
+  const issue = await Issue.findById(issueId).select('status reporterId isSample scope').lean();
   if (!issue) {
     throw new ApiError('Issue not found.', 404, 'ISSUE_NOT_FOUND');
   }
   const isAdmin = viewer?.role === 'ADMIN';
   const isReporter = String(issue.reporterId) === String(viewer?.userId);
-  if (issue.status === 'REJECTED' && !isAdmin && !isReporter) {
+  if ((issue.isSample || issue.status === 'REJECTED') && !isAdmin && !isReporter) {
     throw new ApiError('Issue not found.', 404, 'ISSUE_NOT_FOUND');
   }
 
+  if (issue.scope === 'GENERAL' && !isAdmin) {
+    return { supporters: [], private: true, pagination: { page, limit, total: 0, totalPages: 1 } };
+  }
   const filter = { issueId };
   const [supports, total] = await Promise.all([
     IssueSupport.find(filter)
@@ -715,7 +738,7 @@ export async function listMyIssues(userId, { page = 1, limit = 20 } = {}) {
       .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
-      .select('title titleHi issueLang category issueType importance thresholdTarget fundingGoalPaise explosionTriggered status fundPaise supporterCount location resolution photos createdAt')
+      .select('title titleHi scope topic reviewRequestedAt issueLang category issueType importance thresholdTarget fundingGoalPaise explosionTriggered status fundPaise supporterCount location resolution photos createdAt')
       .lean(),
     Issue.countDocuments(filter),
   ]);
@@ -739,7 +762,7 @@ export async function listMySupported(userId, { page = 1, limit = 20 } = {}) {
       .limit(limit)
       .populate({
         path: 'issueId',
-        select: 'title titleHi issueLang category issueType importance thresholdTarget fundingGoalPaise explosionTriggered status fundPaise supporterCount location resolution photos createdAt',
+        select: 'title titleHi scope topic reviewRequestedAt issueLang category issueType importance thresholdTarget fundingGoalPaise explosionTriggered status fundPaise supporterCount location resolution photos createdAt',
       })
       .lean(),
     IssueSupport.countDocuments(filter),
@@ -763,6 +786,7 @@ export async function getIssueMeta() {
     getImportanceThresholds(), getSetting('disabledIssueCategories'), getSetting('autoCloseDays'),
   ]);
   return {
+    scopes: ['LOCAL', 'GENERAL'],
     categories: ISSUE_CATEGORIES.filter((c) => !disabled.includes(c)),
     issueTypes: ['SOCIAL_EXPLOSION'], importanceLevels: ['SMALL', 'MEDIUM', 'LARGE'],
     reportFeePaise: 0, supportFeePaise: 0, importanceThresholds, autoCloseDays,
@@ -787,15 +811,15 @@ export async function recordResolution({ issueId, actor, data }) {
  */
 export async function getLocationStats({ state, lang } = {}) {
   const langClause = lang ? buildIssueLanguageFilter(lang) : null;
-  const baseMatch = langClause ? { status: { $ne: 'REJECTED' }, ...langClause } : { status: { $ne: 'REJECTED' } };
+  const baseMatch = { ...realReports, status: { $ne: 'REJECTED' }, ...langClause };
   const cityMatch = {
-    ...baseMatch,
+    ...baseMatch, scope: { $ne: 'GENERAL' },
     ...(state ? { 'location.state': normalizeIndianState(state) } : {}),
   };
 
   const [stateAgg, cityAgg, totals] = await Promise.all([
     Issue.aggregate([
-      { $match: baseMatch },
+      { $match: { ...baseMatch, scope: { $ne: 'GENERAL' } } },
       {
         $group: {
           _id: '$location.state',
@@ -834,6 +858,7 @@ export async function getLocationStats({ state, lang } = {}) {
         $group: {
           _id: null,
           totalIssues: { $sum: 1 },
+          generalIssues: { $sum: { $cond: [{ $eq: ['$scope', 'GENERAL'] }, 1, 0] } },
           resolvedCount: { $sum: { $cond: [{ $in: ['$status', ['RESOLVED', 'CLOSED']] }, 1, 0] } },
           thresholdReachedCount: { $sum: { $cond: [{ $eq: ['$explosionTriggered', true] }, 1, 0] } },
           socialExplosionCount: { $sum: { $cond: [{ $eq: ['$issueType', 'SOCIAL_EXPLOSION'] }, 1, 0] } },
@@ -895,6 +920,7 @@ export async function getLocationStats({ state, lang } = {}) {
 
   const ov = totals[0] ?? {
     totalIssues: 0,
+    generalIssues: 0,
     resolvedCount: 0,
     thresholdReachedCount: 0,
     socialExplosionCount: 0,
@@ -919,7 +945,7 @@ export async function getLocationStats({ state, lang } = {}) {
  */
 export async function getPartnerRecognitions({ lang } = {}) {
   const solved = await Issue.find({
-    status: { $in: ['RESOLVED', 'CLOSED'] },
+    ...realReports, status: { $in: ['RESOLVED', 'CLOSED'] },
     'resolution.organizationName': { $exists: true, $ne: '' },
   })
     .sort({ resolvedAt: -1, _id: -1 }).limit(500)

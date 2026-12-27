@@ -1,7 +1,7 @@
 import { Suspense, lazy, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { ISSUE_CATEGORIES } from '@/features/global/constants';
+import { categoriesFor } from '@/features/global/constants';
 import { cn } from '@/lib/utils';
 
 const GlobalMap = lazy(() => import('@/features/maps/GlobalMap'));
@@ -24,7 +24,7 @@ export default function GlobalMapPage() {
           <button type="button" aria-pressed={!category} onClick={() => setCategory('')} className={cn('shrink-0 rounded-full px-3 py-2.5 text-sm font-semibold', !category ? 'bg-primary text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200')}>
             {t('issues.feed.categoryAll')}
           </button>
-          {ISSUE_CATEGORIES.map((c) => (
+          {categoriesFor('LOCAL').map((c) => (
             <button key={c} type="button" aria-pressed={category === c} onClick={() => setCategory(c)} className={cn('shrink-0 rounded-full px-3 py-2.5 text-sm font-semibold', category === c ? 'bg-primary text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200')}>
               {t(`issues.categories.${c}`)}
             </button>

@@ -1,3 +1,10 @@
+export const GENERAL_CATEGORIES = ['SCHOLARSHIPS_BENEFITS', 'EDUCATION_ADMIN', 'GOVERNMENT_SERVICES', 'PUBLIC_POLICY'];
+
+export function categoriesFor(scope, categories = ISSUE_CATEGORIES) {
+  if (!scope) return categories;
+  return categories.filter(c => c === 'OTHER' || GENERAL_CATEGORIES.includes(c) === (scope === 'GENERAL'));
+}
+
 export const ISSUE_CATEGORIES = [
   'BROKEN_ROADS',
   'SEWAGE_DRAINAGE',
@@ -6,6 +13,7 @@ export const ISSUE_CATEGORIES = [
   'STRAY_ANIMALS',
   'EDUCATION_INFRA',
   'PUBLIC_FACILITIES',
+  ...GENERAL_CATEGORIES,
   'OTHER',
 ];
 

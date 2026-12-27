@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   ALL_ACCEPTED_ISSUE_CATEGORIES,
+  GENERAL_CATEGORIES,
   IMPORTANCE_LEVELS,
   ISSUE_STATUSES,
   ISSUE_TYPES,
@@ -13,13 +14,21 @@ const categoryField = z
   .enum(ALL_ACCEPTED_ISSUE_CATEGORIES)
   .transform(normalizeIssueCategory);
 
+export const reportScope = z.enum(['LOCAL', 'GENERAL']);
+export const escalationSchema = z.strictObject({ confirm: z.literal(true) });
+
 export const assistSchema = z.object({
+  scope: reportScope.optional(),
   title: z.string().trim().max(150).default(''),
   description: z.string().trim().min(20).max(2000),
   language: z.enum(['en', 'hi']).default('en'),
 });
 
 export const createIssueSchema = z.object({
+  scope: reportScope.optional(),
+  topic: z.string().trim().min(2).max(120).regex(/[\p{L}\p{N}]/u).optional(),
+  desiredOutcome: z.string().trim().min(5).max(400).optional(),
+  allowSocial: z.boolean().optional(),
   title: z.string().trim().min(5, 'Title must be at least 5 characters').max(150),
   description: z.string().trim().min(20, 'Description must be at least 20 characters').max(2000),
   language: z.enum(['en', 'hi']).optional(),
@@ -45,12 +54,26 @@ export const createIssueSchema = z.object({
     cityHi: z.string().max(100).optional(),
     state: z.string().max(100).optional().default('').transform(normalizeIndianState),
     pincode: z.string().regex(/^\d{6}$/, 'Pincode must be 6 digits').optional().or(z.literal('')).default(''),
-  }),
+  }).optional(),
   idempotencyKey: z.string().trim().min(8).max(100),
   force: z.boolean().optional().default(false),
+}).superRefine((data, ctx) => {
+  const fail = key => ctx.addIssue({ code: 'custom', path: [key], message: 'Invalid field for this report type.' });
+  if (data.scope === 'GENERAL') {
+    if (data.location !== undefined) fail('location');
+    if (data.photos.length) fail('photos');
+    if (!data.topic) fail('topic');
+    if (!data.desiredOutcome) fail('desiredOutcome');
+    if (![...GENERAL_CATEGORIES, 'OTHER'].includes(data.category)) fail('category');
+  } else {
+    if (!data.location) fail('location');
+    if (data.topic || data.desiredOutcome || data.allowSocial !== undefined) fail('scope');
+    if (GENERAL_CATEGORIES.includes(data.category)) fail('category');
+  }
 });
 
 export const listIssuesQuerySchema = z.object({
+  scope: reportScope.optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(50).default(12),
   category: categoryField.optional(),

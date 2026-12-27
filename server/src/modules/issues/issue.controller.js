@@ -1,3 +1,4 @@
+import { requestReview } from './generalIssue.service.js';
 import { suggestReport } from './issue.assist.service.js';
 import * as issueService from './issue.service.js';
 import { sendSuccess } from '../../utils/apiResponse.js';
@@ -171,6 +172,14 @@ export async function mineSupported(req, res, next) {
       res,
       await issueService.listMySupported(req.user.userId, req.validated.query),
     );
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function escalate(req, res, next) {
+  try {
+    return sendSuccess(res, await requestReview(req.params.issueId, req.user));
   } catch (error) {
     return next(error);
   }

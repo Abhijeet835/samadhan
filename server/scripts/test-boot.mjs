@@ -22,7 +22,7 @@ const env = {
   PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
   NODE_ENV: 'production', PORT: String(port), ENABLE_CRON: 'false',
   MONGO_URI: replica.getUri('boot'), JWT_SECRET: randomBytes(48).toString('hex'),
-  CLIENT_URL: 'https://app.example.org', PUBLIC_SHARE_BASE_URL: 'https://api.example.org',
+  CLIENT_URL: 'https://app.example.org', RENDER_EXTERNAL_URL: 'https://api.example.org',
   ADMIN_EMAIL: 'admin@boot.test', ADMIN_PHONE: '9549311938',
 };
 const start = file => spawn(process.execPath, [resolve(file)], {

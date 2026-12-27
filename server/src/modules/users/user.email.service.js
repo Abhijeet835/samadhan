@@ -4,13 +4,13 @@ import mongoose from 'mongoose';
 
 import { env } from '../../config/env.js';
 import { ApiError } from '../../utils/apiResponse.js';
-import { getTransport } from '../dispatch/dispatch.service.js';
+import { getTransport, mailConfigured } from '../dispatch/dispatch.service.js';
 import { getSetting } from '../wallet/wallet.service.js';
 import User from './user.model.js';
 import AccountCode from './accountCode.model.js';
 
 export async function memberEmailEnabled() {
-  return Boolean(env.enableMemberEmail && env.smtpHost && !env.dispatchOverrideTo && !(await getSetting('demoMode')));
+  return Boolean(env.enableMemberEmail && mailConfigured() && !env.dispatchOverrideTo && !(await getSetting('demoMode')));
 }
 
 const invalid = () => new ApiError('The code is incorrect or expired.', 400, 'EMAIL_CODE_INVALID');

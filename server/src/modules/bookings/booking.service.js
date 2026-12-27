@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import Booking, { RESERVED_STATUSES } from './booking.model.js';
 import { getServiceDay, requireFutureSlot } from './booking.slots.js';
 import Helper from '../helpers/helper.model.js';
+import { requireCampusCoverage } from '../helpers/coverage.service.js';
 import User from '../users/user.model.js';
 import AuditLog from '../tiers/auditLog.model.js';
 import { chargeWallet, getSetting } from '../wallet/wallet.service.js';
@@ -36,7 +37,7 @@ async function getBookableProvider(helperId, consumerId, session = null) {
   if (String(helper.userId) === String(consumerId)) {
     throw new ApiError('You cannot book your own listing.', 409, 'CANNOT_BOOK_SELF');
   }
-  if (!helper.isAvailable || helper.isSample) {
+  if (!helper.isAvailable || helper.isSample !== false) {
     throw new ApiError('This provider is unavailable.', 409, 'HELPER_UNAVAILABLE');
   }
   const disabled = await getSetting('disabledHelperCategories');
@@ -45,12 +46,23 @@ async function getBookableProvider(helperId, consumerId, session = null) {
   return helper;
 }
 
+function requireServiceArea(helper, address) {
+  requireCampusCoverage(helper, address);
+  if (['state', 'city'].some(field => address[field] && helper.serviceLocation?.[field] &&
+      address[field].toLowerCase() !== helper.serviceLocation[field].toLowerCase())) {
+    throw new ApiError('Select a provider in the service area.', 409, 'BOOKING_AREA_INVALID');
+  }
+}
+
+function reservationFilter(providerUserId, consumerId, scheduledDate) {
+  return { $or: [{ providerUserId }, { consumerId }], scheduledDate, status: { $in: RESERVED_STATUSES } };
+}
+
 export async function getAvailability({ helperId, scheduledDate }, consumerId) {
   const helper = await getBookableProvider(helperId, consumerId);
   const day = getServiceDay(scheduledDate, Date.now(), helper.schedule);
-  const reserved = await Booking.distinct('timeSlot', {
-    providerUserId: helper.userId, scheduledDate: day.scheduledDate, status: { $in: RESERVED_STATUSES },
-  });
+  const conflicts = reservationFilter(helper.userId, consumerId, day.scheduledDate);
+  const reserved = await Booking.distinct('timeSlot', { ...conflicts, $nor: [overdue(new Date())] });
   return {
     ...day,
     categories: helper.categories,
@@ -78,7 +90,7 @@ function presentBooking(booking, asProvider = false) {
   } else if (helperId?.displayName) {
     const { phone, ...publicHelper } = helperId;
     view.helperId = publicHelper;
-    if (active) view.contactPhone = phone;
+    if (active && !helperId.isSample) view.contactPhone = phone;
   } else {
     view.helperId = helperId;
   }
@@ -104,6 +116,8 @@ export async function createBooking({ consumerId, data }) {
   if (prior) return verifyReplay(prior, consumerId, data);
   assertNoContactInfo({ serviceTitle, notes });
 
+  // Release an overdue hold even when the scheduled worker was asleep.
+  await expireUnansweredBookings(new Date(), { $or: [{ consumerId }, { helperId, scheduledDate, timeSlot }] });
   let created;
   try {
     created = await mongoose.connection.transaction(async (session) => {
@@ -120,13 +134,9 @@ export async function createBooking({ consumerId, data }) {
       if (data.amountPaise != null && data.amountPaise !== amountPaise) {
         throw new ApiError('The listed price has changed.', 409, 'BOOKING_PRICE_CHANGED');
       }
-      if (['state', 'city'].some((field) => serviceAddress[field] && helper.serviceLocation?.[field] &&
-        serviceAddress[field].toLowerCase() !== helper.serviceLocation[field].toLowerCase())) {
-        throw new ApiError('Select a provider in the service area.', 409, 'BOOKING_AREA_INVALID');
-      }
-      if (await Booking.exists({
-        providerUserId: helper.userId, scheduledDate, timeSlot, status: { $in: RESERVED_STATUSES },
-      }).session(session)) throw slotTaken();
+      requireServiceArea(helper, serviceAddress);
+      const conflicts = reservationFilter(helper.userId, consumerId, scheduledDate);
+      if (await Booking.exists({ ...conflicts, timeSlot }).session(session)) throw slotTaken();
 
       const pending = await Booking.countDocuments({ consumerId, helperId, status: 'PENDING' }).session(session);
       if (pending >= 3) throw new ApiError('Wait for the provider to reply to open requests.', 409, 'TOO_MANY_REQUESTS_PENDING');
@@ -159,6 +169,7 @@ const PROVIDER_FIELDS = 'displayName categories serviceLocation.city serviceLoca
 
 async function listBookings(owner, asProvider, { page = 1, limit = 15, status } = {}) {
   const scope = asProvider ? { providerUserId: owner } : { consumerId: owner };
+  if (!status || status === 'PENDING' || status === 'EXPIRED') await expireUnansweredBookings(new Date(), scope);
   const filter = status ? { ...scope, status } : scope;
   const [items, total, summary] = await Promise.all([
     Booking.find(filter)
@@ -229,6 +240,9 @@ export async function transitionBooking({ bookingId, actorId, actorRole, nextSta
     if (nextStatus === 'ACCEPTED') {
       if (booking.startsAt <= now || booking.respondBy <= now) throw new ApiError('Request expired.', 409, 'BOOKING_EXPIRED');
       const listing = await getBookableProvider(booking.helperId, booking.consumerId, session);
+      requireServiceArea(listing, booking.serviceAddress);
+      if (booking.paymentStatus === 'DIRECT') requireFutureSlot(booking.scheduledDate, booking.timeSlot, listing.schedule);
+      await Helper.updateOne({ _id: listing._id }, { $inc: { reservationVersion: 1 } }, { session, timestamps: false });
       if (!listing.categories.includes(booking.category) || !listing.userId.equals(booking.providerUserId)) {
         throw new ApiError('This service is no longer available.', 409, 'HELPER_UNAVAILABLE');
       }
@@ -282,8 +296,12 @@ export async function transitionBooking({ bookingId, actorId, actorRole, nextSta
 }
 
 // Conditional updates allow multiple scheduler instances to sweep safely.
-export async function expireUnansweredBookings(now = new Date()) {
-  const filter = { status: 'PENDING', paymentStatus: 'DIRECT', $or: [{ startsAt: { $lte: now } }, { respondBy: { $lte: now } }] };
+function overdue(now) {
+  return { status: 'PENDING', paymentStatus: 'DIRECT', $or: [{ startsAt: { $lte: now } }, { respondBy: { $lte: now } }] };
+}
+
+export async function expireUnansweredBookings(now = new Date(), scope = {}) {
+  const filter = { $and: [overdue(now), scope] };
   const pending = await Booking.find(filter).sort({ startsAt: 1 }).select('_id').limit(200).lean();
   let expired = 0;
   for (const row of pending) {

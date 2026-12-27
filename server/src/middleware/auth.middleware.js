@@ -1,3 +1,4 @@
+import { isPreviewAccount } from '../modules/users/sample.js';
 import { verifyToken, normalizeRole } from '../utils/jwt.util.js';
 import { apiError } from '../utils/apiResponse.js';
 import User from '../modules/users/user.model.js';
@@ -35,7 +36,7 @@ export async function authenticate(req, res, next) {
       return res.status(401).json(apiError('USER_NOT_FOUND', 'User not found'));
     }
 
-    if (!user.isActive) {
+    if (!user.isActive || isPreviewAccount(user)) {
       return res
         .status(403)
         .json(apiError('ACCOUNT_DISABLED', 'Account has been disabled'));
@@ -79,7 +80,7 @@ export async function optionalAuth(req, res, next) {
       const decoded = verifyToken(token);
       const user = await User.findById(decoded.userId);
 
-      if (user && user.isActive && decoded.version === user.sessionVersion) {
+      if (user && user.isActive && !isPreviewAccount(user) && decoded.version === user.sessionVersion) {
         req.user = {
           userId: user._id.toString(),
           email: user.email,

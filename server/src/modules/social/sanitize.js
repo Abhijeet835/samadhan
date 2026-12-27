@@ -33,6 +33,9 @@ export function sanitizeText(text, maxLength = 500) {
 
 export function sanitizeIssueForContent(issue) {
   return {
+    ...(issue.scope === 'GENERAL' ? {
+      scope: 'GENERAL', topic: sanitizeText(issue.topic, 120), desiredOutcome: sanitizeText(issue.desiredOutcome, 400),
+    } : {}),
     category: issue.category, supporterCount: issue.supporterCount,
     location: { city: sanitizeText(issue.location?.city, 80), state: sanitizeText(issue.location?.state, 80) },
     title: sanitizeText(issue.title, 150),

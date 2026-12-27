@@ -22,7 +22,7 @@ export default function ReportAssistant({ form, available, update }) {
     setError('');
     setProposal(null);
     try {
-      const { data } = await api.post('/issues/assist', { title: form.title, description: form.description, language });
+      const { data } = await api.post('/issues/assist', { scope: form.scope, title: form.title, description: form.description, language });
       setProposal({ input: value, language, data });
     } catch (err) {
       const code = err.response?.data?.error?.code;
@@ -56,7 +56,7 @@ export default function ReportAssistant({ form, available, update }) {
             <p className="kicker">{suggestion.source === 'GEMINI' ? t('assistant.generated') : t('assistant.rules')}</p>
             <p className="text-base font-semibold">{suggestion.title}</p>
             <p className="whitespace-pre-line leading-relaxed">{suggestion.description}</p>
-            <p className="font-semibold text-primary">{suggestion.category && t('issues.categories.' + suggestion.category)} · {t('report.scope.' + suggestion.importance)}</p>
+            <p className="font-semibold text-primary">{suggestion.category && t('issues.categories.' + suggestion.category)} · {t((form.scope === 'GENERAL' ? 'general.impact.' : 'report.scope.') + suggestion.importance)}</p>
             {suggestion.missing.length > 0 && (
               <div>
                 <p className="font-medium">{t('assistant.add')}</p>

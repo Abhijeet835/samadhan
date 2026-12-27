@@ -13,11 +13,12 @@ const handlesSchema = z.object({
 });
 
 export const createAuthoritySchema = z.object({
+  scope: z.enum(['LOCAL', 'GENERAL']).default('LOCAL'),
   nameEn: z.string().min(2).max(200).trim(),
   nameHi: z.string().min(2).max(200).trim(),
   department: z.string().min(2).max(200).trim(),
   categories: z.array(categoryEnum).min(1),
-  cityKeys: z.array(z.string().min(1).max(100)).min(1),
+  cityKeys: z.array(z.string().trim().min(1).max(100)).default([]),
   email: z.string().email('Invalid authority email').max(200),
   handles: handlesSchema.optional().default({}),
   website: z.string().max(300).optional().default(''),

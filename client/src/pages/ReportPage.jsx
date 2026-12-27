@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ArrowLeft, ArrowRight, Check, CheckCircle2, Globe2, ImagePlus, Loader2, MapPin, Megaphone, X } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -7,7 +7,7 @@ import toast from 'react-hot-toast';
 import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
-import { IMPORTANCE_LEVELS } from '@/features/global/constants';
+import { categoriesFor, IMPORTANCE_LEVELS } from '@/features/global/constants';
 import { uploadPhoto } from '@/features/global/uploadPhoto';
 import DuplicateDialog from '@/features/global/DuplicateDialog';
 import ReportAssistant from '@/features/global/ReportAssistant';
@@ -17,8 +17,7 @@ import { INDIA_STATES_AND_UTS, getCitiesForState } from '@/lib/indiaLocations';
 import { currentLang } from '@/features/global/localizeIssue';
 
 const LocationPicker = lazy(() => import('@/features/maps/LocationPicker'));
-const steps = ['details', 'location', 'confirm'];
-const initial = { title: '', description: '', category: '', importance: 'SMALL', address: '', city: '', state: '', pincode: '' };
+const initial = { scope: 'LOCAL', topic: '', desiredOutcome: '', allowSocial: false, title: '', description: '', category: '', importance: 'SMALL', address: '', city: '', state: '', pincode: '' };
 const inIndia = ({ lng, lat }) => lng >= 68 && lng <= 98 && lat >= 6 && lat <= 38;
 const trim = value => value?.trim() || '';
 
@@ -27,7 +26,19 @@ export default function ReportPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [step, setStep] = useState(0);
-  const [form, setForm] = useState(initial);
+  const route = useLocation();
+  const [form, setForm] = useState(() => {
+    const draft = route.state?.assistantDraft;
+    const scope = draft?.scope === 'GENERAL' || new URLSearchParams(route.search).get('scope') === 'GENERAL' ? 'GENERAL' : 'LOCAL';
+    if (!draft || typeof draft.description !== 'string' || typeof draft.title !== 'string') return { ...initial, scope };
+    return {
+      ...initial, scope, title: draft.title.slice(0, 150), description: draft.description.slice(0, 2000),
+      category: typeof draft.category === 'string' ? draft.category : '',
+      importance: IMPORTANCE_LEVELS.includes(draft.importance) ? draft.importance : initial.importance,
+    };
+  });
+  const general = form.scope === 'GENERAL';
+  const steps = ['details', general ? 'outcome' : 'location', 'confirm'];
   const [coords, setCoords] = useState({ lat: '', lng: '' });
   const [photos, setPhotos] = useState([]);
   const [uploading, setUploading] = useState(false);
@@ -44,6 +55,7 @@ export default function ReportPage() {
   const input = useRef(null);
   const lang = currentLang(i18n.language);
   const validPin = inIndia(coords);
+  const categories = categoriesFor(form.scope, meta?.categories);
   const target = meta?.importanceThresholds[form.importance];
   const location = {
     address: form.address.trim(), city: form.city.trim(), state: form.state, pincode: form.pincode.trim(),
@@ -76,7 +88,7 @@ export default function ReportPage() {
       clearDraft(user._id);
       return;
     }
-    const timer = setTimeout(() => setSaved(saveDraft(user._id, { ...form, location, step })), 500);
+    const timer = setTimeout(() => setSaved(saveDraft(user._id, { ...form, location: general ? null : location, step })), 500);
     return () => clearTimeout(timer);
   }, [form, coords, step, user._id, draft, busy]);
 
@@ -87,6 +99,8 @@ export default function ReportPage() {
       if (typeof value === 'string') restored[key] = value;
     }
     if (!IMPORTANCE_LEVELS.includes(restored.importance)) restored.importance = 'SMALL';
+    restored.scope = restored.scope === 'GENERAL' ? 'GENERAL' : 'LOCAL';
+    restored.allowSocial = false;
     setForm(restored);
     if (draft.location?.coordinates) {
       const [lng, lat] = draft.location.coordinates;
@@ -136,8 +150,11 @@ export default function ReportPage() {
   function validate() {
     if (form.description.trim().length < 20) return 'report.validation.description';
     if (form.title.trim().length < 5) return 'report.validation.title';
-    if (!meta.categories.includes(form.category)) return 'report.validation.category';
-    if (step > 0) {
+    if (!categories.includes(form.category)) return 'report.validation.category';
+    if (general && step > 0) {
+      if (form.topic.trim().length < 2 || !/[\p{L}\p{N}]/u.test(form.topic)) return 'general.invalidTopic';
+      if (form.desiredOutcome.trim().length < 5) return 'general.invalidOutcome';
+    } else if (step > 0) {
       if (!validPin) return 'report.validation.pin';
       if (location.address.length < 3 || !location.state || location.city.length < 2) return 'report.validation.location';
       if (location.pincode && !/^\d{6}$/.test(location.pincode)) return 'report.validation.pincode';
@@ -154,7 +171,8 @@ export default function ReportPage() {
     setError('');
     const payload = {
       title: form.title.trim(), description: form.description.trim(), category: form.category,
-      language: lang, importance: form.importance, location, photos,
+      language: lang, importance: form.importance,
+      ...(general ? { scope: 'GENERAL', topic: trim(form.topic), desiredOutcome: trim(form.desiredOutcome), allowSocial: form.allowSocial } : { location, photos }),
     };
     const signature = JSON.stringify(payload);
     if (request.current.signature !== signature) request.current = { signature, key: 'report:' + crypto.randomUUID() };
@@ -208,36 +226,51 @@ export default function ReportPage() {
             <h2 ref={heading} tabIndex={-1} className="text-xl font-bold tracking-tight outline-none">{t('report.headings.' + steps[step])}</h2>
             {step === 0 && (
               <>
+                <fieldset>
+                  <legend className="form-label">{t('general.kind')}</legend>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {['LOCAL', 'GENERAL'].map(scope => (
+                      <label key={scope} className={'flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 ' + (form.scope === scope ? 'border-primary bg-accent text-primary' : '')}>
+                        <input type="radio" className="mt-1 h-4 w-4 shrink-0 accent-primary" name="scope" checked={form.scope === scope}
+                          disabled={uploading} onChange={() => update({ scope, category: '', allowSocial: false })} />
+                        <span className="text-sm font-bold">{scope === 'GENERAL' ? t('general.label') : t('general.local')}
+                          <span className="mt-1 block text-xs font-normal leading-relaxed">{scope === 'GENERAL' ? t('general.hint') : t('general.localHint')}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+                {general && <p className="rounded-xl bg-amber-50 p-3 text-sm leading-relaxed text-amber-950">{t('general.privacy')}</p>}
                 <div>
                   <label className="form-label" htmlFor="description">{t('report.fields.descLabel')}</label>
-                  <textarea id="description" className="field-input min-h-32 resize-y" placeholder={t('report.fields.descPlaceholder')}
+                  <textarea id="description" className="field-input min-h-32 resize-y" placeholder={general ? t('general.example') : t('report.fields.descPlaceholder')}
                     maxLength={2000} value={form.description} onChange={e => update({ description: e.target.value })} />
-                  <p className="flex justify-between text-xs text-muted-foreground"><span>{t('report.fields.descHint')}</span><span>{form.description.length}/2000</span></p>
+                  <p className="flex justify-between text-xs text-muted-foreground"><span>{general ? t('general.descHint') : t('report.fields.descHint')}</span><span>{form.description.length}/2000</span></p>
                 </div>
-                <ReportAssistant form={form} update={update} available={meta.aiAvailable} />
-                {field('title', 'report.fields.titleLabel', { maxLength: 150, placeholder: t('report.fields.titlePlaceholder') })}
+                <ReportAssistant key={form.scope} form={form} update={update} available={meta.aiAvailable} />
+                {field('title', 'report.fields.titleLabel', { maxLength: 150, placeholder: general ? t('general.titleExample') : t('report.fields.titlePlaceholder') })}
                 <div>
                   <label htmlFor="category" className="form-label">{t('report.fields.categoryLabel')}</label>
                   <select id="category" className="field-input" value={form.category} onChange={e => update({ category: e.target.value })}>
                     <option value="">{t('report.fields.categoryPlaceholder')}</option>
-                    {meta.categories.map(cat => <option key={cat} value={cat}>{t('issues.categories.' + cat)}</option>)}
+                    {categories.map(cat => <option key={cat} value={cat}>{t('issues.categories.' + cat)}</option>)}
                   </select>
                 </div>
                 <fieldset>
-                  <legend className="form-label">{t('report.fields.importanceLabel')}</legend>
+                  <legend className="form-label">{general ? t('general.affected') : t('report.fields.importanceLabel')}</legend>
                   <div className="grid gap-2 sm:grid-cols-3">
                     {IMPORTANCE_LEVELS.map(level => (
                       <label key={level} className={'flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-3 text-sm font-semibold ' +
                         (form.importance === level ? 'border-primary bg-accent text-primary' : '')}>
                         <input type="radio" name="importance" value={level} checked={form.importance === level}
                           className="accent-primary" onChange={() => update({ importance: level })} />
-                        {t('report.scope.' + level)}
+                        {t((general ? 'general.impact.' : 'report.scope.') + level)}
                       </label>
                     ))}
                   </div>
-                  <p className="mt-2 text-sm text-muted-foreground">{t('report.fields.supportersTarget', { count: target })}</p>
+                  <p className="mt-2 text-sm text-muted-foreground">{general ? t('general.target', { target }) : t('report.fields.supportersTarget', { count: target })}</p>
                 </fieldset>
-                {meta.maxPhotos > 0 && <div>
+                {!general && meta.maxPhotos > 0 && <div>
                   <p className="form-label">{t('report.photos.hint')}</p>
                   <div className="flex flex-wrap items-center gap-3">
                     {photos.map(url => (
@@ -255,7 +288,23 @@ export default function ReportPage() {
                 </div>}
               </>
             )}
-            {step === 1 && (
+            {step === 1 && general && (
+              <>
+                <p className="text-sm leading-relaxed text-muted-foreground">{t('general.guide')}</p>
+                {field('topic', 'general.topic', { maxLength: 120, placeholder: t('general.topicExample') })}
+                <div>
+                  <label className="form-label" htmlFor="desiredOutcome">{t('general.outcome')}</label>
+                  <textarea id="desiredOutcome" rows={4} className="field-input" value={form.desiredOutcome} maxLength={400}
+                    onChange={e => update({ desiredOutcome: e.target.value })} placeholder={t('general.outcomeExample')} />
+                </div>
+                <label className="flex items-start gap-3 rounded-xl border p-4 text-sm leading-relaxed">
+                  <input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-primary" checked={form.allowSocial} onChange={e => update({ allowSocial: e.target.checked })} />
+                  {t('general.consent')}
+                </label>
+                <p className="text-sm text-muted-foreground">{t('general.privacy')}</p>
+              </>
+            )}
+            {step === 1 && !general && (
               <>
                 <p className="text-sm text-muted-foreground">{t('report.locationHint')}</p>
                 <Suspense fallback={<div className="h-72 animate-pulse rounded-xl bg-muted" />}>
@@ -289,15 +338,19 @@ export default function ReportPage() {
             )}
             {step === 2 && (
               <>
-                <div className="space-y-3 rounded-2xl bg-background p-5">
+                <div className="space-y-3 break-words rounded-2xl bg-background p-5">
                   <span className="kicker">{t('issues.categories.' + form.category)}</span>
                   <h3 className="text-2xl font-bold leading-tight">{form.title}</h3>
                   <p className="whitespace-pre-line leading-relaxed">{form.description}</p>
-                  <p className="flex gap-2 text-sm text-muted-foreground"><MapPin className="shrink-0" size={17} />{[location.address, location.city, location.state, location.pincode].filter(Boolean).join(', ')}</p>
-                  {photos.length > 0 && <div className="flex gap-2">{photos.map(url => <img className="h-24 w-1/4 rounded-lg object-cover" alt="" key={url} src={url} />)}</div>}
-                  <p className="text-sm font-semibold text-primary">{t('report.scope.' + form.importance)} · {t('report.fields.supportersTarget', { count: target })}</p>
+                  {general ? <div className="space-y-2 border-t pt-3 text-sm">
+                    <p className="font-bold">{form.topic}</p>
+                    <p>{form.desiredOutcome}</p>
+                    <p className="font-semibold">{form.allowSocial ? t('general.socialYes') : t('general.socialNo')}</p>
+                  </div> : <p className="flex gap-2 text-sm text-muted-foreground"><MapPin className="shrink-0" size={17} />{[location.address, location.city, location.state, location.pincode].filter(Boolean).join(', ')}</p>}
+                  {!general && photos.length > 0 && <div className="flex gap-2">{photos.map(url => <img className="h-24 w-1/4 rounded-lg object-cover" alt="" key={url} src={url} />)}</div>}
+                  <p className="text-sm font-semibold text-primary">{t((general ? 'general.impact.' : 'report.scope.') + form.importance)} · {general ? t('general.target', { target }) : t('report.fields.supportersTarget', { count: target })}</p>
                 </div>
-                <p className="flex gap-2 text-sm text-muted-foreground"><Globe2 size={18} className="shrink-0" />{t('report.confirm.disclaimer')}</p>
+                <p className="flex gap-2 text-sm text-muted-foreground"><Globe2 size={18} className="shrink-0" />{general ? t('general.confirm') : t('report.confirm.disclaimer')}</p>
               </>
             )}
             {error && <p className="inline-notice" role="alert">{t(error)}</p>}
@@ -312,8 +365,8 @@ export default function ReportPage() {
           <aside className="rounded-2xl bg-[#f5efdd] p-6">
             <Megaphone size={26} className="mb-4 text-[#944220]" />
             <h2 className="font-display text-xl font-semibold">{t('report.guideTitle')}</h2>
-            <p className="mt-3 text-sm leading-relaxed">{t('report.subtitle')}</p>
-            <p className="mt-3 text-sm leading-relaxed">{t('report.privacy')}</p>
+            <p className="mt-3 text-sm leading-relaxed">{general ? t('general.guide') : t('report.subtitle')}</p>
+            <p className="mt-3 text-sm leading-relaxed">{general ? t('general.confirm') : t('report.privacy')}</p>
           </aside>
         </div>
       )}

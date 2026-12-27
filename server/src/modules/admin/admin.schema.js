@@ -12,6 +12,7 @@ export const adminIssuesQuerySchema = z.object({
   tier: z.coerce.number().int().min(0).max(2).optional(),
   category: z.string().max(40).optional(),
   city: z.string().max(100).optional(),
+  reviewRequested: z.enum(['true', 'false']).optional(),
   flagged: z.enum(['true', 'false']).optional(),
   hasFailedActions: z.enum(['true', 'false']).optional(),
   exploded: z.enum(['true', 'false']).optional(),
@@ -26,7 +27,7 @@ export const adminTransitionSchema = z.object({
 });
 
 export const assignAuthoritySchema = z.object({ authorityId: id.nullable() });
-export const authorityReplySchema = z.object({ message: z.string().min(10).max(1000).trim(), authorityId: id.optional() });
+export const authorityReplySchema = z.object({ message: z.string().trim().min(10).max(1000), authorityId: id.optional() });
 export const issueFlagSchema = z.object({
   reason: z.enum(ISSUE_FLAG_REASONS),
   comment: z.string().max(300).trim().optional().default(''),

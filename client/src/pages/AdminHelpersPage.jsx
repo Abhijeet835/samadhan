@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 import { Check, EyeOff, Inbox, Loader2, ShieldCheck, X } from 'lucide-react';
 
 import api from '@/lib/api';
+import { getErrorMessage } from '@/lib/errors';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
@@ -32,6 +33,7 @@ export default function AdminHelpersPage() {
   const [error, setError] = useState(false);
   const [busyId, setBusyId] = useState(null);
   const [rejecting, setRejecting] = useState(null);
+  const [campusCheck, setCampusCheck] = useState(null);
   const [reason, setReason] = useState('');
 
   const latest = useRef(0);
@@ -79,7 +81,7 @@ export default function AdminHelpersPage() {
       toast.success(t(successKey));
       return true;
     } catch (err) {
-      toast.error(err.response?.data?.error?.message ?? t('adminHelpers.actionFailed'));
+      toast.error(getErrorMessage(err, t));
     } finally {
       setBusyId(null);
     }
@@ -167,10 +169,24 @@ export default function AdminHelpersPage() {
                         {t('bookings.estimatedFee')} · {formatPaise(helper.basePricePaise, i18n.language)}
                         {' · '}{t('local.radiusKm', { km: helper.radiusKm })}
                       </p>
+                      {helper.servesBitMesra && (
+                        <div className="mt-3 rounded-xl bg-secondary p-3 text-sm">
+                          <strong>{t('campus.serves')}</strong>
+                          {helper.verificationStatus !== 'VERIFIED' && (
+                            <label className="mt-2 flex items-start gap-2">
+                              <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
+                                checked={campusCheck === helper._id + helper.updatedAt}
+                                onChange={e => setCampusCheck(e.target.checked ? helper._id + helper.updatedAt : null)} />
+                              {t('campus.confirm')}
+                            </label>
+                          )}
+                        </div>
+                      )}
                       {helper.rejectionReason && <p className="mt-1 text-xs text-red-600">{helper.rejectionReason}</p>}
                       <div className="mt-3 flex flex-wrap gap-2">
                         {helper.verificationStatus !== 'VERIFIED' && (
-                          <Button size="sm" className="gap-1.5 bg-teal-700 hover:bg-teal-800" disabled={!!busyId} onClick={() => patch(helper, { verificationStatus: 'VERIFIED' }, 'adminHelpers.approved')}>
+                          <Button size="sm" className="gap-1.5 bg-teal-700 hover:bg-teal-800" disabled={!!busyId || (helper.servesBitMesra && campusCheck !== helper._id + helper.updatedAt)}
+                            onClick={() => patch(helper, { verificationStatus: 'VERIFIED', ...(helper.servesBitMesra && { campusReviewedAt: helper.updatedAt }) }, 'adminHelpers.approved')}>
                             {busyId === helper._id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
                             {t('adminHelpers.approve')}
                           </Button>

@@ -17,7 +17,7 @@ function IntegrationList({ services }) {
       t('ops.budget', { used: services.ai.used, limit: services.ai.dailyLimit }) : t('ops.local')],
     [t('ops.scheduler'), services.scheduler ? t('ops.internal') : t('ops.external')],
     [t('ops.members'), services.memberEmail ? t('admin.enabled') : off],
-    [t('ops.authority'), services.override ? t('ops.override') : services.smtp ? configured : off],
+    [t('ops.authority'), services.override ? t('ops.override') : services.resend ? t('ops.resend') : services.smtp ? configured : off],
     [t('ops.social'), services.socialMode === 'AUTO' ? t('ops.auto') : t('ops.review')],
     [t('ops.photos'), services.photos ? configured : off],
     [t('ops.webhook'), services.webhook ? configured : off],
@@ -87,6 +87,7 @@ export default function AdminDashboardPage() {
   ];
   const queue = data.attention;
   const work = [
+    [t('general.queue'), queue.reviewRequests, '/admin/issues?reviewRequested=true'],
     [t('admin.attention.flaggedIssues'), queue.flaggedIssues, '/admin/issues?flagged=true'],
     [t('admin.attention.tier1Active'), queue.tier1PlusStillActive, '/admin/issues?exploded=true&status=ACTIVE'],
     [t('admin.attention.pendingHelpers'), queue.pendingHelperVerifications, '/admin/helpers?status=PENDING'],

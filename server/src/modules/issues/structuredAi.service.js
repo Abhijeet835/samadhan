@@ -8,15 +8,20 @@ export async function aiCapacity() {
     configured: !!(env.geminiApiKey && env.geminiModel),
     dailyLimit: env.aiDailyLimit ?? 100,
     used: usage?.requests ?? 0,
+    chatUsed: usage?.chatRequests ?? 0,
+    chatLimit: env.aiChatDailyLimit ?? 60,
   };
 }
 
-async function reserveRequest() {
+async function reserveRequest(chat) {
+  if (chat && env.aiChatDailyLimit === 0) return false;
   const day = new Date().toISOString().slice(0, 10);
   try {
     await AiUsage.updateOne(
-      { _id: day, requests: { $lt: env.aiDailyLimit ?? 100 } },
-      { $inc: { requests: 1 }, $setOnInsert: { expiresAt: new Date(Date.now() + 2 * 86_400_000) } },
+      { _id: day, requests: { $lt: env.aiDailyLimit ?? 100 },
+        ...(chat && { $or: [{ chatRequests: { $exists: false } }, { chatRequests: { $lt: env.aiChatDailyLimit ?? 60 } }] }),
+      },
+      { $inc: { requests: 1, ...(chat && { chatRequests: 1 }) }, $setOnInsert: { expiresAt: new Date(Date.now() + 2 * 86_400_000) } },
       { upsert: true },
     );
     return true;
@@ -28,11 +33,11 @@ async function reserveRequest() {
 }
 
 // Advisory only. Callers validate every result and own their offline fallback.
-export async function requestStructuredText({ instruction, input, schema, outputTokens = 2200 }) {
+export async function requestStructuredText({ instruction, input, schema, outputTokens = 2200, chat = false }) {
   if (!env.geminiApiKey || !env.geminiModel || env.aiDailyLimit === 0) return null;
   const payload = JSON.stringify(input);
   if (/@|\b(?:house|flat|apt|apartment)\s*(?:no\.?\s*)?[#\d]|मकान\s*(?:नं|\d)|https?:|www\./i.test(payload)) return null;
-  if (!await reserveRequest()) return null;
+  if (!await reserveRequest(chat)) return null;
   const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' +
     encodeURIComponent(env.geminiModel) + ':generateContent';
   const response = await fetch(endpoint, {

@@ -40,4 +40,4 @@ export const VERIFICATION_STATUSES = ['PENDING', 'VERIFIED', 'REJECTED'];
 export const AUTO_HIDE_FLAG_THRESHOLD = 3;
 
 // Changing any of these on a VERIFIED provider resets verification to PENDING.
-export const REVERIFY_FIELDS = ['phone', 'categories', 'serviceLocation', 'displayName'];
+export const REVERIFY_FIELDS = ['phone', 'categories', 'serviceLocation', 'displayName', 'servesBitMesra'];

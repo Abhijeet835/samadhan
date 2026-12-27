@@ -1,3 +1,4 @@
+import { isPreviewAccount } from './sample.js';
 import { ApiError } from '../../utils/apiResponse.js';
 import bcrypt from 'bcrypt';
 import User from './user.model.js';
@@ -31,6 +32,7 @@ const SALT_ROUNDS = 10;
  * @returns {Promise<Object>} Created user and tokens
  */
 export async function registerUser(userData) {
+  if (isPreviewAccount(userData)) throw new ApiError('Use a real email address.', 400, 'RESERVED_EMAIL');
   // Check if user already exists
   const existingUser = await User.findOne({ email: userData.email });
   if (existingUser) {
@@ -79,7 +81,7 @@ export async function loginUser(email, password) {
     throw new ApiError('Invalid email or password', 401, 'INVALID_CREDENTIALS');
   }
 
-  if (!user.isActive) {
+  if (!user.isActive || isPreviewAccount(user)) {
     throw new ApiError('Account disabled', 403, 'ACCOUNT_DISABLED');
   }
 
@@ -227,7 +229,7 @@ export async function refreshAccessToken(userId, version) {
     throw new ApiError('User not found', 404, 'USER_NOT_FOUND');
   }
 
-  if (!user.isActive) {
+  if (!user.isActive || isPreviewAccount(user)) {
     throw new ApiError('Account disabled', 403, 'ACCOUNT_DISABLED');
   }
 

@@ -2,6 +2,7 @@ import { env } from '../../config/env.js';
 import Issue from '../issues/issue.model.js';
 import IssueFlag from './issueFlag.model.js';
 import User from '../users/user.model.js';
+import { SAMPLE_DOMAIN } from '../users/sample.js';
 import Helper from '../helpers/helper.model.js';
 import DispatchLog from '../dispatch/dispatchLog.model.js';
 import SocialPost from '../social/socialPost.model.js';
@@ -19,9 +20,17 @@ const total = rows => rows.reduce((sum, row) => sum + row.n, 0);
 const counts = rows => Object.fromEntries(rows.map(row => [row._id, row.n]));
 const countIf = condition => ({ $sum: { $cond: [condition, 1, 0] } });
 
+// Historical demo bookings retain their original financial records.
+const excludeSampleBookings = [
+  { $lookup: { from: Helper.collection.name, localField: 'helperId', foreignField: '_id', as: 'listing',
+    pipeline: [{ $project: { isSample: 1 } }] } },
+  { $match: { 'listing.isSample': { $ne: true } } },
+];
+
 function byDate(Model, since) {
   return Model.aggregate([
-    { $match: { createdAt: { $gte: since } } },
+    { $match: { createdAt: { $gte: since }, isSample: { $ne: true } } },
+    ...(Model === Booking ? excludeSampleBookings : []),
     { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'Asia/Kolkata' } }, n: { $sum: 1 } } },
   ]);
 }
@@ -38,7 +47,7 @@ async function integrations() {
   // credentials, inboxes, API keys or channel identifiers to the browser.
   return {
     demo, live: Boolean(!demo && env.enableLiveOutreach), socialMode, ai,
-    smtp: !!env.smtpHost, override: !!env.dispatchOverrideTo, memberEmail, emailStates: counts(emailStates),
+    smtp: !!env.smtpHost, resend: !!env.resendApiKey, override: !!env.dispatchOverrideTo, memberEmail, emailStates: counts(emailStates),
     scheduler: !!env.enableCron, photos: isCloudinaryConfigured, webhook: !!env.n8nWebhookUrl,
     channels: publisherReadiness(),
   };
@@ -55,19 +64,19 @@ export async function getDashboard(days = 30) {
   };
 
   const [users, helpers, issues, bookings, flags, dispatch, social, reports, requests, services] = await Promise.all([
-    User.aggregate([{ $group: {
+    User.aggregate([{ $match: { email: { $not: SAMPLE_DOMAIN } } }, { $group: {
       _id: '$role', n: { $sum: 1 }, recent: countIf({ $gte: ['$createdAt', since] }),
       active: countIf('$isActive'),
     } }]),
-    Helper.aggregate([{ $group: {
+    Helper.aggregate([{ $match: { isSample: false } }, { $group: {
       _id: '$verificationStatus', n: { $sum: 1 }, hidden: countIf('$isHidden'),
       available: countIf({ $and: ['$isAvailable', { $not: ['$isHidden'] }] }),
     } }]),
-    Issue.aggregate([{ $group: {
-      _id: '$status', n: { $sum: 1 }, supporters: { $sum: '$supporterCount' },
-      reached: countIf({ $or: ['$explosionTriggered', { $gte: ['$tier', 1] }] }),
+    Issue.aggregate([{ $match: { isSample: { $ne: true } } }, { $group: {
+      _id: '$status', n: { $sum: 1 }, referrals: countIf('$reviewRequestedAt'), supporters: { $sum: '$supporterCount' },
+      reached: countIf({ $or: ['$explosionTriggered', { $and: [{ $ne: ['$scope', 'GENERAL'] }, { $gte: ['$tier', 1] }] }] }),
     } }]),
-    Booking.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]),
+    Booking.aggregate([...excludeSampleBookings, { $group: { _id: '$status', n: { $sum: 1 } } }]),
     IssueFlag.aggregate([{ $match: { dismissed: false } }, { $group: { _id: '$issueId' } }, { $count: 'n' }]),
     DispatchLog.countDocuments({ status: { $in: ['FAILED', 'UNCERTAIN'] } }),
     SocialPost.countDocuments({ status: { $in: ['FAILED', 'UNCERTAIN'] } }),
@@ -97,6 +106,7 @@ export async function getDashboard(days = 30) {
     },
     local: { totalBookings: total(bookings), completedBookings: jobs.COMPLETED || 0, newInRange: total(requests), byStatus: jobs },
     attention: {
+      reviewRequests: issues.filter(row => ['ACTIVE', 'ACKNOWLEDGED', 'IN_PROGRESS'].includes(row._id)).reduce((n, row) => n + row.referrals, 0),
       pendingHelperVerifications: verification.PENDING || 0,
       hiddenHelpers: hidden, failedDispatch: dispatch, failedSocial: social, flaggedIssues: flags[0]?.n || 0,
       tier1PlusStillActive: issues.find(row => row._id === 'ACTIVE')?.reached || 0,

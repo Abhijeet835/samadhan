@@ -6,6 +6,7 @@ import mongoose from 'mongoose';
 import { requireOwnedImages } from '../uploads/uploads.service.js';
 import { isCloudinaryConfigured } from '../../config/cloudinary.js';
 import Helper from './helper.model.js';
+import { mentionsMesra, stripMesra, checkCampusClaim } from './coverage.service.js';
 import Connection from './connection.model.js';
 import Review from './review.model.js';
 import HelperFlag from './helperFlag.model.js';
@@ -37,7 +38,7 @@ function toDisplayName(name) {
   return `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
 }
 
-const OWNER_FIELDS = ['displayName', 'photoUrl', 'phone', 'categories', 'experienceYears', 'bio', 'priceHint', 'basePricePaise', 'serviceLocation', 'radiusKm', 'isAvailable', 'schedule'];
+const OWNER_FIELDS = ['displayName', 'photoUrl', 'phone', 'categories', 'experienceYears', 'bio', 'priceHint', 'basePricePaise', 'serviceLocation', 'radiusKm', 'servesBitMesra', 'isAvailable', 'schedule'];
 
 function pickOwnerFields(data) {
   const patch = {};
@@ -84,6 +85,7 @@ export async function registerHelper(userId, data) {
 
   if (data.photoUrl) await requireOwnedImages(userId, [data.photoUrl]);
   const patch = pickOwnerFields(data);
+  checkCampusClaim(patch);
   let helper;
   try {
     helper = await Helper.create({
@@ -130,12 +132,13 @@ export async function updateMyHelper(userId, data) {
   const patch = pickOwnerFields(data);
 
   const plain = helper.toObject();
+  checkCampusClaim({ ...plain, ...patch });
   const changed = (field) =>
     patch[field] !== undefined && normCompareValue(field, patch[field]) !== normCompareValue(field, plain[field]);
 
   // Override #4: identity/location changes on a VERIFIED helper → re-verify.
   if (helper.verificationStatus === 'VERIFIED') {
-    if (REVERIFY_FIELDS.some(changed)) patch.verificationStatus = 'PENDING';
+    if (REVERIFY_FIELDS.some(changed) || (plain.servesBitMesra && (changed('bio') || changed('radiusKm')))) patch.verificationStatus = 'PENDING';
   } else if (helper.verificationStatus === 'REJECTED') {
     // 7.1: fixing identity fields or bio is a resubmission → back to PENDING.
     if (REVERIFY_FIELDS.some(changed) || changed('bio')) {
@@ -144,7 +147,8 @@ export async function updateMyHelper(userId, data) {
     }
   }
 
-  const updated = await Helper.findByIdAndUpdate(helper._id, { $set: patch }, { returnDocument: 'after', runValidators: true });
+  const updated = await Helper.findOneAndUpdate({ _id: helper._id, updatedAt: helper.updatedAt }, { $set: patch }, { returnDocument: 'after', runValidators: true });
+  if (!updated) throw new ApiError('The listing changed. Reload to try again.', 409, 'LISTING_CHANGED');
   if (patch.verificationStatus === 'PENDING' && helper.verificationStatus !== 'PENDING') {
     void notifyUsers({ userIds: [userId], type: 'HELPER_REVERIFICATION_REQUIRED', payload: { helperId: String(helper._id) } }).catch(() => {});
   }
@@ -195,7 +199,7 @@ function esc(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const SERVICE_TERMS = {
+export const SERVICE_TERMS = {
   CAB_AUTO: 'taxi cab auto driver ride टैक्सी कैब ऑटो चालक ड्राइवर',
   PLUMBER_ELECTRICIAN: 'plumber plumbing electrician wiring electrical pipe tap प्लंबर प्लम्बिंग नल पाइप बिजली इलेक्ट्रीशियन',
   APPLIANCE_REPAIR: 'ac fridge washing machine refrigerator appliance repair cooling एसी फ्रिज मशीन उपकरण मरम्मत',
@@ -212,6 +216,11 @@ const areas = INDIA_STATES_AND_UTS.flatMap(entry => [entry, ...entry.cities]);
 // wrote an English bio. Keep location, category and radius filters independent.
 export function buildProviderTextFilter({ state, city, q }, disabled = []) {
   const match = {};
+  if (mentionsMesra(q) || mentionsMesra(city)) {
+    match.servesBitMesra = true;
+    q = stripMesra(q);
+    city = stripMesra(city);
+  }
   if (state) match['serviceLocation.state'] = new RegExp(`^${esc(normalizeIndianState(state))}$`, 'i');
   if (city) match['serviceLocation.city'] = new RegExp(esc(city), 'i');
   const terms = [...new Set((q || '').toLowerCase().trim().split(/[\s,]+/)
@@ -237,7 +246,7 @@ export function buildProviderTextFilter({ state, city, q }, disabled = []) {
 /**
  * Provider search: supports BOTH nearby geo search (lat/lng provided, with
  * dual radius check) AND nationwide directory browsing (state/city/category/q
- * without GPS), so seeded providers are always visible. NEVER leaks phone.
+ * without GPS). Only reviewed providers accepting requests can appear.
  */
 export async function searchHelpers({ category, lat, lng, state, city, q, radiusKm = 5, sort, page = 1, limit = 12 }) {
   const disabled = await getSetting('disabledHelperCategories');
@@ -247,6 +256,8 @@ export async function searchHelpers({ category, lat, lng, state, city, q, radius
   const hasGeo = Number.isFinite(lat) && Number.isFinite(lng);
   const textMatch = buildProviderTextFilter({ state, city, q }, disabled);
   const baseQuery = {
+    isSample: false,
+    isAvailable: true,
     verificationStatus: 'VERIFIED',
     isHidden: false,
     ...(category ? { categories: category } : {}),
@@ -289,7 +300,7 @@ export async function searchHelpers({ category, lat, lng, state, city, q, radius
       { $set: { categories: { $filter: { input: '$categories', cond: { $not: [{ $in: ['$$this', disabled] }] } } } } },
       { $match: { 'categories.0': { $exists: true } } },
     ] : []),
-    { $sort: { isAvailable: -1, isSample: 1, ...sortStage, _id: -1 } },
+    { $sort: { ...sortStage, _id: -1 } },
     {
       $facet: {
         items: [
@@ -306,6 +317,7 @@ export async function searchHelpers({ category, lat, lng, state, city, q, radius
   const [result] = await Helper.aggregate(pipeline);
   const total = result.total[0]?.n ?? 0;
   return {
+    campus: textMatch.servesBitMesra ? 'BIT_MESRA' : null,
     items: result.items.map((item) => ({ ...item, serviceLocation: publicServiceLocation(item.serviceLocation) })),
     pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
   };
@@ -326,7 +338,7 @@ export async function getHelperById(helperId, viewerUserId, { page = 1, limit = 
   const viewer = viewerUserId ? await User.findById(viewerUserId).select('role').lean() : null;
   const isOwner = viewerUserId && String(helper.userId) === String(viewerUserId);
   const isAdmin = viewer?.role === 'ADMIN';
-  if (!isOwner && !isAdmin && (helper.verificationStatus !== 'VERIFIED' || helper.isHidden ||
+  if (!isOwner && !isAdmin && (helper.isSample !== false || helper.verificationStatus !== 'VERIFIED' || helper.isHidden ||
       !await User.exists({ _id: helper.userId, isActive: true }))) {
     throw new ApiError('Helper not found.', 404, 'HELPER_NOT_FOUND');
   }
@@ -397,10 +409,8 @@ export async function getHelperById(helperId, viewerUserId, { page = 1, limit = 
 
 function connectResponse(helper, windowCount) {
   return {
-    phone: helper.isSample ? null : helper.phone,
-    whatsappUrl: helper.isSample
-      ? null
-      : `https://wa.me/91${helper.phone}?text=${encodeURIComponent('Hi, I found your service on Samadhan and would like to enquire.')}`,
+    phone: helper.phone,
+    whatsappUrl: `https://wa.me/91${helper.phone}?text=${encodeURIComponent('Hi, I found your service on Samadhan and would like to enquire.')}`,
     safetyNoteKey: 'local.safetyNote',
     remainingToday: Math.max(0, DAILY_CONNECT_LIMIT - windowCount),
     isSample: helper.isSample,
@@ -416,7 +426,7 @@ export async function connectHelper({ seekerId, helperId }) {
     ).select('name');
     if (!seeker) throw new ApiError('Inactive account.', 403, 'ACCOUNT_DISABLED');
 
-    const helper = await Helper.findOne({ _id: helperId, verificationStatus: 'VERIFIED', isHidden: false }).session(session);
+    const helper = await Helper.findOne({ _id: helperId, isSample: false, verificationStatus: 'VERIFIED', isHidden: false }).session(session);
     if (!helper || !await User.exists({ _id: helper.userId, isActive: true }).session(session)) {
       throw new ApiError('Helper not found.', 404, 'HELPER_NOT_FOUND');
     }
@@ -429,7 +439,7 @@ export async function connectHelper({ seekerId, helperId }) {
     }
     const recent = { seekerId, createdAt: { $gte: new Date(Date.now() - CONNECT_WINDOW_MS) } };
     const count = await Connection.countDocuments(recent).session(session);
-    if (helper.isSample || await Connection.exists({ ...recent, helperId }).session(session)) {
+    if (await Connection.exists({ ...recent, helperId }).session(session)) {
       return { contact: connectResponse(helper, count) };
     }
     if (count >= DAILY_CONNECT_LIMIT) {
@@ -459,7 +469,7 @@ export async function upsertReview({ seekerId, helperId, rating, comment }) {
     // Serialize rating changes for this provider across API instances. The
     // helper update and the review commit together, even on concurrent edits.
     const helper = await Helper.findOneAndUpdate(
-      { _id: helperId, verificationStatus: 'VERIFIED', isHidden: false },
+      { _id: helperId, isSample: false, verificationStatus: 'VERIFIED', isHidden: false },
       { $inc: { __v: 1 } }, { session },
     );
     if (!helper) throw new ApiError('Helper not found.', 404, 'HELPER_NOT_FOUND');
@@ -497,7 +507,7 @@ export async function upsertReview({ seekerId, helperId, rating, comment }) {
 
 export async function flagHelper({ userId, helperId, reason }) {
   const helper = await Helper.findById(helperId);
-  if (!helper || helper.verificationStatus !== 'VERIFIED') {
+  if (!helper || helper.isSample || helper.verificationStatus !== 'VERIFIED') {
     throw new ApiError('Helper not found.', 404, 'HELPER_NOT_FOUND');
   }
   if (String(helper.userId) === String(userId)) {
@@ -535,12 +545,14 @@ export async function getMyConnectedHelpers(seekerId, { page = 1, limit = 10 } =
     const key = String(c.helperId);
     if (!latestByHelper.has(key)) latestByHelper.set(key, c.createdAt);
   }
-  const ids = [...latestByHelper.keys()];
+  const visible = await Helper.distinct('_id', { _id: { $in: [...latestByHelper.keys()] }, isSample: false, verificationStatus: 'VERIFIED', isHidden: false });
+  const allowed = new Set(visible.map(String));
+  const ids = [...latestByHelper.keys()].filter(id => allowed.has(id));
   const total = ids.length;
   const pageIds = ids.slice((page - 1) * limit, page * limit);
 
   const [helpers, myReviews] = await Promise.all([
-    Helper.find({ _id: { $in: pageIds }, verificationStatus: 'VERIFIED', isHidden: false }).select('-phone -userId -totalEarningsPaise -rejectionReason -flagCount').lean(),
+    Helper.find({ _id: { $in: pageIds }, isSample: false, verificationStatus: 'VERIFIED', isHidden: false }).select('-phone -userId -totalEarningsPaise -rejectionReason -flagCount').lean(),
     Review.find({ seekerId, helperId: { $in: pageIds } }).select('helperId').lean(),
   ]);
   const reviewed = new Set(myReviews.map((r) => String(r.helperId)));
@@ -558,7 +570,7 @@ export async function getMyConnectedHelpers(seekerId, { page = 1, limit = 10 } =
 }
 
 export async function adminListHelpers({ page = 1, limit = 20, verificationStatus, isHidden, category } = {}) {
-  const filter = {};
+  const filter = { isSample: false };
   if (verificationStatus) filter.verificationStatus = verificationStatus;
   if (isHidden !== undefined) filter.isHidden = isHidden === 'true';
   if (category) filter.categories = category;
@@ -587,6 +599,13 @@ export async function adminPatchHelper(helperId, patch, actor) {
   };
 
   const set = {};
+  if (patch.verificationStatus === 'VERIFIED') {
+    if (helper.isSample) throw new ApiError('Sample listing.', 409, 'HELPER_UNAVAILABLE');
+    if (helper.servesBitMesra && patch.campusReviewedAt !== helper.updatedAt.toISOString()) {
+      throw new ApiError('Confirm the latest campus coverage details.', 409, 'REVIEW_CAMPUS_COVERAGE');
+    }
+    checkCampusClaim(helper);
+  }
   if (patch.verificationStatus) {
     set.verificationStatus = patch.verificationStatus;
     set.rejectionReason = patch.verificationStatus === 'REJECTED' ? (patch.rejectionReason ?? '') : '';
@@ -600,7 +619,11 @@ export async function adminPatchHelper(helperId, patch, actor) {
     }
   }
 
-  const updated = await Helper.findByIdAndUpdate(helperId, { $set: set }, { returnDocument: 'after' });
+  const updated = await Helper.findOneAndUpdate(
+    { _id: helperId, ...(patch.verificationStatus === 'VERIFIED' && { updatedAt: helper.updatedAt }) },
+    { $set: set }, { returnDocument: 'after' },
+  );
+  if (!updated) throw new ApiError('The listing changed. Reload to review again.', 409, 'LISTING_CHANGED');
   const after = {
     verificationStatus: updated.verificationStatus,
     isHidden: updated.isHidden,

@@ -4,6 +4,10 @@
  */
 
 const CATEGORY_LABELS = {
+  SCHOLARSHIPS_BENEFITS: { en: 'scholarships and benefits', hi: 'छात्रवृत्ति और लाभ' },
+  EDUCATION_ADMIN: { en: 'education and administration', hi: 'शिक्षा और प्रशासन' },
+  GOVERNMENT_SERVICES: { en: 'public services', hi: 'सरकारी सेवाएँ' },
+  PUBLIC_POLICY: { en: 'public policy', hi: 'सार्वजनिक नीति' },
   BROKEN_ROADS: { en: 'broken road issue', hi: 'टूटी सड़क समस्या' },
   SEWAGE_DRAINAGE: { en: 'sewage & drainage issue', hi: 'सीवेज और जल निकासी समस्या' },
   GARBAGE_MANAGEMENT: { en: 'garbage management issue', hi: 'कचरा प्रबंधन समस्या' },
@@ -26,6 +30,7 @@ function getCategoryLabel(category, lang) {
 }
 
 function getLocationLabel(issue, lang) {
+  if (issue.scope === 'GENERAL') return issue.topic || (lang === 'hi' ? 'सामान्य शिकायत' : 'general complaint');
   const parts = [issue.location?.city, issue.location?.state].filter(Boolean);
   if (parts.length > 0) return parts.join(', ');
   return lang === 'hi' ? 'आपका क्षेत्र' : 'your area';

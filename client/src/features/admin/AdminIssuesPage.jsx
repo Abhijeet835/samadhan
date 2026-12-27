@@ -21,6 +21,7 @@ export default function AdminIssuesPage() {
   const q = (params.get('q') || '').slice(0, 120);
   const status = statuses.includes(params.get('status')) ? params.get('status') : '';
   const page = Math.max(1, parseInt(params.get('page'), 10) || 1);
+  const reviewRequested = params.get('reviewRequested') === 'true';
   const flagged = params.get('flagged') === 'true';
   const exploded = params.get('exploded') === 'true';
   const hasFailedActions = params.get('hasFailedActions') === 'true';
@@ -41,14 +42,14 @@ export default function AdminIssuesPage() {
       api.get('/admin/issues', {
         signal: ctl.signal,
         params: {
-          page, q: q.trim() || undefined, status: status || undefined, flagged: flagged || undefined,
+          page, q: q.trim() || undefined, status: status || undefined, flagged: flagged || undefined, reviewRequested: reviewRequested || undefined,
           exploded: exploded || undefined, hasFailedActions: hasFailedActions || undefined,
         },
       }).then(({ data }) => { if (!ctl.signal.aborted) setResponse(data); })
         .catch(() => { if (!ctl.signal.aborted) setFailed(true); });
     }, q ? 300 : 0);
     return () => { ctl.abort(); clearTimeout(timer); };
-  }, [page, q, status, flagged, exploded, hasFailedActions, retry]);
+  }, [page, q, status, flagged, reviewRequested, exploded, hasFailedActions, retry]);
 
   return (
     <section>
@@ -62,6 +63,7 @@ export default function AdminIssuesPage() {
         </select>
       </div>
       <div className="my-4 flex flex-wrap gap-2">
+        <button type="button" className="chip" aria-pressed={reviewRequested} onClick={() => change('reviewRequested', !reviewRequested)}>{t('general.queue')}</button>
         <button type="button" className="chip" aria-pressed={flagged} onClick={() => change('flagged', !flagged)}>{t('admin.flaggedOnly')}</button>
         <button type="button" className="chip" aria-pressed={exploded} onClick={() => change('exploded', !exploded)}>{t('ops.target')}</button>
         <button type="button" className="chip" aria-pressed={hasFailedActions} onClick={() => change('hasFailedActions', !hasFailedActions)}>{t('ops.failed')}</button>
@@ -79,12 +81,13 @@ export default function AdminIssuesPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <StatusBadge status={issue.status} /><TierBadge explosionTriggered={issue.explosionTriggered} />
                       {issue.flagCount > 0 && <span className="text-xs font-semibold text-red-700">{t('ops.flags', { count: issue.flagCount })}</span>}
+                      {issue.reviewRequestedAt && <span className="text-xs font-semibold text-primary">{t('issues.timeline.reviewRequested')}</span>}
                       {(issue.failedDispatch + issue.failedSocial) > 0 && <span className="text-xs font-semibold text-amber-800">{t('ops.failed')}</span>}
                       <ArrowUpRight className="ml-auto" size={18} />
                     </div>
                     <h2 className="my-2 text-lg font-bold leading-tight">{issue.title}</h2>
                     <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
-                      <span>{issue.city || t(`issues.categories.${issue.category}`)}</span>
+                      <span>{issue.topic || issue.city || t(`issues.categories.${issue.category}`)}</span>
                       <span>{formatTxnDate(issue.createdAt, i18n.language)}</span>
                       <b className="text-primary sm:ml-auto">{t('issues.supporters', { count: issue.supporterCount })}</b>
                     </p>

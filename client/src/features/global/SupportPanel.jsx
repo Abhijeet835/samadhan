@@ -60,7 +60,7 @@ export default function SupportPanel({ issue, viewer, onSupported, onReload }) {
             <div className="my-3 h-2 overflow-hidden rounded-full bg-muted" aria-hidden="true">
               <div className="h-full rounded-full bg-[#248365]" style={{ width: Math.min(100, count * 100 / target) + '%' }} />
             </div>
-            <p className="text-sm leading-relaxed text-muted-foreground">{reached ? t('support.reached', { target }) : t('support.target', { target, left: Math.max(0, target - count) })}</p>
+            <p className="text-sm leading-relaxed text-muted-foreground">{issue.scope === 'GENERAL' ? t('general.support', { count, target }) : reached ? t('support.reached', { target }) : t('support.target', { target, left: Math.max(0, target - count) })}</p>
           </>
         )}
       </div>
@@ -73,11 +73,11 @@ export default function SupportPanel({ issue, viewer, onSupported, onReload }) {
           <Button type="button" className="w-full" disabled={busy} onClick={support}>
             {busy ? <Loader2 className="animate-spin" /> : <Heart />}{busy ? t('support.pending') : t('support.cta')}
           </Button>
-          <p className="text-xs text-muted-foreground">{t('support.disclosure')}</p>
+          <p className="text-xs text-muted-foreground">{issue.scope === 'GENERAL' ? t('general.vote') : t('support.disclosure')}</p>
         </>
       ))}
       {error && <p role="alert" className="inline-notice">{error}</p>}
-      {issue.status !== 'REJECTED' && <Button type="button" variant="outline" className="w-full" onClick={share}><Share2 />{t('support.share')}</Button>}
+      {issue.status !== 'REJECTED' && (issue.scope !== 'GENERAL' || issue.allowSocial) && <Button type="button" variant="outline" className="w-full" onClick={share}><Share2 />{t('support.share')}</Button>}
       {showUrl && <input readOnly aria-label={t('support.share')} className="field-input" value={url} onFocus={e => e.target.select()} />}
       {viewer.isAuthenticated && !viewer.isReporter && !['CLOSED', 'REJECTED'].includes(issue.status) && <IssueFlagDialog issueId={issue._id} />}
     </section>

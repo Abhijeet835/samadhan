@@ -1,4 +1,6 @@
 import nodemailer from 'nodemailer';
+import { appropriateAuthority } from '../authorities/authority.service.js';
+import { resendTransport } from './resend.transport.js';
 
 import DispatchLog, { DISPATCH_STATUSES } from './dispatchLog.model.js';
 import Issue from '../issues/issue.model.js';
@@ -13,7 +15,8 @@ const OPEN_STATUSES = ['ACTIVE', 'ACKNOWLEDGED', 'IN_PROGRESS'];
 const MAX_ATTEMPTS = 5;
 
 // ONE transport factory so tests can swap it — no real network in tests.
-let transportFactory = () =>
+export const mailConfigured = () => Boolean(env.resendApiKey || env.smtpHost);
+let transportFactory = () => env.resendApiKey ? resendTransport(env.resendApiKey) :
   nodemailer.createTransport({
     host: env.smtpHost,
     port: env.smtpPort,
@@ -72,7 +75,7 @@ export async function runDispatchRow(logId) {
     );
   }
 
-  const policy = await outreachPolicy(issue);
+  const policy = await outreachPolicy(issue, log.channel);
   if (policy === 'FLAGS_OPEN') {
     return DispatchLog.findByIdAndUpdate(logId, { $set: { status: 'SKIPPED', reason: policy } }, { returnDocument: 'after' });
   }
@@ -88,7 +91,7 @@ async function executeEmail(log, issue, policy) {
   });
   const preview = { subject, bodyText, bodyHtml, authorityId: authority?._id ?? null };
 
-  if (!authority?.isActive || authority.isFallback ||
+  if (!appropriateAuthority(issue, authority) ||
       String(issue.authorityId) !== String(log.authorityId)) {
     return DispatchLog.findByIdAndUpdate(
       log._id,
@@ -97,8 +100,8 @@ async function executeEmail(log, issue, policy) {
     );
   }
 
-  if (!env.smtpHost || policy !== 'LIVE' || (isSampleAuthority(authority) && !env.dispatchOverrideTo)) {
-    const reason = policy !== 'LIVE' ? policy : !env.smtpHost ? 'SMTP_NOT_CONFIGURED' : 'SAMPLE_AUTHORITY';
+  if (!mailConfigured() || policy !== 'LIVE' || (isSampleAuthority(authority) && !env.dispatchOverrideTo)) {
+    const reason = policy !== 'LIVE' ? policy : !mailConfigured() ? 'SMTP_NOT_CONFIGURED' : 'SAMPLE_AUTHORITY';
     return DispatchLog.findByIdAndUpdate(
       log._id,
       { $set: { ...preview, to: authority.email, status: 'SIMULATED', reason, sentAt: null } },
@@ -143,7 +146,7 @@ async function executeEmail(log, issue, policy) {
       { $set: {
         ...preview, to: intended, subject: finalSubject,
         status: rejected ? 'FAILED' : 'UNCERTAIN', reason: rejected ? 'SMTP_REJECTED' : 'CHECK_DELIVERY',
-        lastError: rejected ? 'SMTP request rejected' : 'Delivery not confirmed',
+        lastError: rejected ? 'Email request rejected' : 'Delivery not confirmed',
       } },
       { returnDocument: 'after' },
     );

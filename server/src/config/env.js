@@ -9,6 +9,7 @@ const toPort = (value, fallback) => {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 };
 
+const renderOrigin = process.env.RENDER_EXTERNAL_URL?.trim() || '';
 const rawClientUrl = (process.env.CLIENT_URL ?? 'http://localhost:5173').trim();
 const clientOrigins = rawClientUrl
   .split(',')
@@ -18,7 +19,7 @@ const clientOrigins = rawClientUrl
 export const env = Object.freeze({
   nodeEnv: process.env.NODE_ENV?.trim() || 'development',
   port: toPort(process.env.PORT, 5000),
-  proxyHops: /^\d$/.test(process.env.TRUST_PROXY_HOPS ?? '') ? Number(process.env.TRUST_PROXY_HOPS) : 0,
+  proxyHops: /^\d$/.test(process.env.TRUST_PROXY_HOPS ?? '') ? Number(process.env.TRUST_PROXY_HOPS) : (renderOrigin ? 1 : 0),
   mongoUri: (process.env.MONGO_URI ?? '').trim(),
   clientUrl: clientOrigins[0] ?? 'http://localhost:5173',
   clientOrigins: Object.freeze(clientOrigins),
@@ -33,6 +34,7 @@ export const env = Object.freeze({
   enableMemberEmail: process.env.ENABLE_MEMBER_EMAIL === 'true',
   enableLiveOutreach: process.env.ENABLE_LIVE_OUTREACH === 'true',
   bufferImageAssetId: (process.env.BUFFER_IMAGE_ASSET_ID ?? '').trim(),
+  resendApiKey: (process.env.RESEND_API_KEY ?? '').trim(),
   smtpHost: (process.env.SMTP_HOST ?? '').trim(),
   smtpPort: toPort(process.env.SMTP_PORT, 587),
   smtpSecure: (process.env.SMTP_SECURE ?? '').trim() === 'true',
@@ -43,9 +45,10 @@ export const env = Object.freeze({
   n8nWebhookUrl: (process.env.N8N_WEBHOOK_URL ?? '').trim(),
   n8nWebhookSecret: process.env.N8N_WEBHOOK_SECRET ?? '',
   enableCron: (process.env.ENABLE_CRON ?? 'true').trim() !== 'false',
-  publicShareBaseUrl: (process.env.PUBLIC_SHARE_BASE_URL ?? 'http://localhost:5000').trim().replace(/\/+$/, ''),
+  publicShareBaseUrl: (process.env.PUBLIC_SHARE_BASE_URL?.trim() || renderOrigin || 'http://localhost:5000').replace(/\/+$/, ''),
   defaultSocialImageUrl: (process.env.DEFAULT_SOCIAL_IMAGE_URL ?? '').trim(),
   geminiApiKey: process.env.GEMINI_API_KEY ?? '',
+  aiChatDailyLimit: process.env.AI_CHAT_DAILY_LIMIT === '0' ? 0 : toPort(process.env.AI_CHAT_DAILY_LIMIT, 60),
   aiDailyLimit: process.env.AI_DAILY_LIMIT === '0' ? 0 : toPort(process.env.AI_DAILY_LIMIT, 100),
   geminiModel: (process.env.GEMINI_MODEL ?? 'gemini-3.5-flash-lite').trim(),
   bufferApiKey: process.env.BUFFER_API_KEY ?? '',
@@ -82,10 +85,12 @@ export function validateProductionEnv() {
       if (origin.protocol !== 'https:' || origin.origin !== url) throw new Error();
     } catch { problems.push('CLIENT_URL and PUBLIC_SHARE_BASE_URL must be HTTPS origins without paths or credentials'); }
   }
-  if (env.enableMemberEmail && (!env.smtpHost || env.dispatchOverrideTo)) {
-    problems.push('Member email requires SMTP_HOST and no DISPATCH_OVERRIDE_TO');
+  const mail = env.resendApiKey || env.smtpHost;
+  if (env.enableMemberEmail && (!mail || env.dispatchOverrideTo)) {
+    problems.push('Member email requires RESEND_API_KEY or SMTP_HOST and no DISPATCH_OVERRIDE_TO');
   }
-  if ((env.enableMemberEmail || env.enableLiveOutreach) && env.smtpHost && env.smtpFrom.includes('@samadhan.local')) {
+  if ((env.enableMemberEmail || env.enableLiveOutreach) && mail &&
+      (!env.smtpFrom.includes('@') || /@samadhan\.local|[\r\n]/i.test(env.smtpFrom))) {
     problems.push('Configure a verified SMTP_FROM address');
   }
   if (!env.clientOrigins.length) problems.push('CLIENT_URL is required');

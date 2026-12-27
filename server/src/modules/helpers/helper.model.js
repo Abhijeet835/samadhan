@@ -52,6 +52,7 @@ const helperSchema = new mongoose.Schema(
     totalEarningsPaise: { type: Number, default: 0, min: 0 },
     flagCount: { type: Number, default: 0, min: 0 }, // non-dismissed flags
     isHidden: { type: Boolean, default: false },
+    servesBitMesra: { type: Boolean, default: false },
     isSample: { type: Boolean, default: false },
   },
   { timestamps: true },

@@ -6,7 +6,7 @@ import { ChartNoAxesCombined, ChevronLeft, ChevronRight, Map, Plus, TrendingUp }
 import { Button } from '@/components/ui/button';
 import IssueResults from '@/features/global/IssueResults';
 import IssueFilters from '@/features/global/IssueFilters';
-import { ISSUE_CATEGORIES, ISSUE_STATUSES } from '@/features/global/constants';
+import { categoriesFor, ISSUE_STATUSES } from '@/features/global/constants';
 import { useIssuesFeed } from '@/features/global/useIssuesFeed';
 
 function readFilters(params) {
@@ -14,7 +14,9 @@ function readFilters(params) {
   for (const key of ['q', 'state', 'city']) {
     if (params.get(key)) filters[key] = params.get(key).slice(0, 100);
   }
-  if (ISSUE_CATEGORIES.includes(params.get('category'))) filters.category = params.get('category');
+  if (['GENERAL', 'LOCAL'].includes(params.get('scope'))) filters.scope = params.get('scope');
+  if (filters.scope === 'GENERAL') { delete filters.city; delete filters.state; }
+  if (categoriesFor(filters.scope).includes(params.get('category'))) filters.category = params.get('category');
   if (['true', 'false'].includes(params.get('resolvedOnly'))) filters.resolvedOnly = params.get('resolvedOnly');
   else if (ISSUE_STATUSES.includes(params.get('status')) && params.get('status') !== 'REJECTED') filters.status = params.get('status');
   if (params.get('sort') === 'supporters') filters.sort = 'supporters';
@@ -50,7 +52,7 @@ export default function IssuesPage() {
         </div>
         <div className="flex flex-wrap gap-2">
           <Button asChild variant="outline"><Link to="/map"><Map aria-hidden="true" />{t('nav.map')}</Link></Button>
-          <Button asChild><Link to="/report"><Plus aria-hidden="true" />{t('issues.feed.reportCta')}</Link></Button>
+          <Button asChild><Link to={filters.scope === 'GENERAL' ? '/report?scope=GENERAL' : '/report'}><Plus aria-hidden="true" />{t('issues.feed.reportCta')}</Link></Button>
         </div>
       </div>
       <IssueFilters filters={filters} set={update} clear={clear} />

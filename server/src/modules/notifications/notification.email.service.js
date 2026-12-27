@@ -7,6 +7,7 @@ import { env } from '../../config/env.js';
 const subjects = {
   BOOKING_CREATED: ['You have a new service request', 'सेवा का नया अनुरोध मिला है'],
   BOOKING_UPDATED: ['Your booking has changed', 'आपकी बुकिंग में बदलाव हुआ है'],
+  ISSUE_REVIEW_REQUESTED: ['A complaint needs review', 'शिकायत की समीक्षा आवश्यक है'],
   ISSUE_STATUS_CHANGED: ['A report you follow has an update', 'आपकी समर्थित रिपोर्ट की स्थिति बदली है'],
   ISSUE_REJECTED: ['A report was declined after review', 'समीक्षा के बाद रिपोर्ट अस्वीकृत हुई'],
   ISSUE_AUTHORITY_REPLY: ['A department response was recorded', 'विभाग का जवाब दर्ज हुआ'],
@@ -37,6 +38,7 @@ function render(row, language) {
   const path = type.startsWith('BOOKING')
     ? (type === 'BOOKING_CREATED' || payload.forProvider ? '/local/dashboard?tab=bookings' : '/my-activity?tab=bookings')
     : type.startsWith('HELPER') ? '/local/dashboard'
+    : type === 'ISSUE_REVIEW_REQUESTED' ? '/admin/issues/' + payload.issueId
     : type === 'ISSUE_REJECTED' ? '/notifications' : '/issues/' + payload.issueId;
   // Keep private addresses, personal details and free-form notes out of email.
   const body = [
@@ -71,7 +73,7 @@ async function deliverOne() {
     });
     await finish(info?.rejected?.length ? 'FAILED' : 'SENT');
   } catch (err) {
-    const transient = ['ECONNECTION', 'EDNS'].includes(err.code) || (err.responseCode >= 400 && err.responseCode < 500);
+    const transient = err.retryable ?? (['ECONNECTION', 'EDNS'].includes(err.code) || (err.responseCode >= 400 && err.responseCode < 500));
     if (transient && row.emailAttempts < 4) {
       await Notification.updateOne(filter, { $set: {
         emailState: 'QUEUED', emailDueAt: new Date(Date.now() + 60_000 * 4 ** (row.emailAttempts - 1)),

@@ -75,6 +75,10 @@ bookingSchema.index(
   { providerUserId: 1, startsAt: 1 },
   { unique: true, partialFilterExpression: { startsAt: { $type: 'date' }, status: { $in: RESERVED_STATUSES } } },
 );
+bookingSchema.index(
+  { consumerId: 1, startsAt: 1 },
+  { unique: true, partialFilterExpression: { startsAt: { $type: 'date' }, status: { $in: RESERVED_STATUSES } } },
+);
 bookingSchema.index({ status: 1, startsAt: 1 });
 bookingSchema.index({ status: 1, respondBy: 1 });
 bookingSchema.index({ providerUserId: 1, scheduledDate: 1, status: 1 });

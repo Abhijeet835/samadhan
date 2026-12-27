@@ -17,7 +17,7 @@ const brief = z.strictObject({
 // eligibility are computed by the application and never delegated to the model.
 export async function buildReviewBrief(issueId, language) {
   const issue = await Issue.findById(issueId)
-    .select('title description titleHi descriptionHi location.city location.state category importance supporterCount thresholdTarget authorityId status tier explosionTriggered outreachDemo fundPaise')
+    .select('title description titleHi descriptionHi scope topic desiredOutcome reviewRequestedAt authorityManuallySet allowSocial isSample issueType location.city location.state category importance supporterCount thresholdTarget authorityId status tier explosionTriggered outreachDemo fundPaise')
     .lean();
   if (!issue) throw new ApiError('Issue not found.', 404, 'ISSUE_NOT_FOUND');
 
@@ -26,11 +26,12 @@ export async function buildReviewBrief(issueId, language) {
   } : issue);
   const hints = localSuggestion(input);
   const [flags, policy] = await Promise.all([
-    IssueFlag.countDocuments({ issueId, dismissed: false }), outreachPolicy(issue),
+    IssueFlag.countDocuments({ issueId, dismissed: false }), outreachPolicy(issue, issue.scope === 'GENERAL' ? 'EMAIL' : 'SOCIAL'),
   ]);
   const checks = {
     flags, policy, assigned: !!issue.authorityId, missing: hints.missing,
-    remaining: Math.max(0, (issue.thresholdTarget || 0) - issue.supporterCount),
+    ...(issue.scope === 'GENERAL' && { general: true, requested: Boolean(issue.reviewRequestedAt) }),
+    remaining: issue.scope === 'GENERAL' && !issue.allowSocial ? 0 : Math.max(0, (issue.thresholdTarget || 0) - issue.supporterCount),
   };
   const fallback = { source: 'LOCAL', summary: input.title, checks, questions: [] };
 
@@ -39,7 +40,9 @@ export async function buildReviewBrief(issueId, language) {
       input, schema: z.toJSONSchema(brief, { target: 'draft-7' }),
       instruction: 'Assist a human moderator in ' + (language === 'hi' ? 'Hindi using Devanagari' : 'English') +
         '. Summarise what a resident reports in one neutral sentence, explicitly as an unverified observation. ' +
-        'Suggest one to three specific questions to verify location, impact or evidence. Do not decide the outcome, make allegations, identify people, invent facts or suggest a recipient. Use only public information.',
+        ('Suggest one to three specific questions to verify ' + (issue.scope === 'GENERAL' ?
+          'the topic, impact or requested outcome. Never request a location, name, contact details, personal documents or identifiers. ' :
+          'location, impact or evidence. ')) + 'Do not decide the outcome, make allegations, identify people, invent facts or suggest a recipient. Use only public information.',
     }));
     const values = [result.summary, ...result.questions];
     assertNoContactInfo(values);

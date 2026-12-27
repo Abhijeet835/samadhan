@@ -99,90 +99,6 @@ const BIOS = [
   'Trusted community service provider with verified skills, clear upfront rates, and live booking updates.',
 ];
 
-// Verified demo service listings around BIT Mesra campus and PMC, Ranchi (service-only — no shops/bakery/stationery).
-const BIT_MESRA_PROVIDERS = [
-  {
-    name: 'Mesra Campus Cab & Auto',
-    displayName: 'Mesra Campus Cab & Auto — BIT Mesra',
-    category: 'CAB_AUTO',
-    price: 14900,
-    hint: 'From ₹149 campus ride',
-    lng: 85.4388,
-    lat: 23.4172,
-    address: 'BIT Mesra Main Gate, Mesra, Ranchi',
-  },
-  {
-    name: 'Vashnavi Auto Service',
-    displayName: 'Vashnavi Auto Garage — BIT Road, Mesra',
-    category: 'GARAGE_MECHANIC',
-    price: 39900,
-    hint: 'From ₹399 inspection',
-    lng: 85.4325,
-    lat: 23.4146,
-    address: 'BIT Road, Mesra, Ranchi',
-  },
-  {
-    name: 'Mesra Plumbing & Electricals',
-    displayName: 'Mesra Plumbing & Electricals — Kaditoli (PMC)',
-    category: 'PLUMBER_ELECTRICIAN',
-    price: 29900,
-    hint: 'From ₹299 visit',
-    lng: 85.436,
-    lat: 23.4162,
-    address: 'Kaditoli (PMC), Mesra, Ranchi',
-  },
-  {
-    name: 'CoolCare Appliance Repair',
-    displayName: 'CoolCare AC & Appliance Tech — PMC Colony',
-    category: 'APPLIANCE_REPAIR',
-    price: 37900,
-    hint: 'From ₹379 checkup',
-    lng: 85.4401,
-    lat: 23.4162,
-    address: 'PMC Colony, Mesra, Ranchi',
-  },
-  {
-    name: 'Mesra CleanSpace Home Care',
-    displayName: 'Mesra CleanSpace Deep Cleaning — BIT Mesra',
-    category: 'HOUSE_CLEANING',
-    price: 49900,
-    hint: 'From ₹499 / deep clean',
-    lng: 85.4395,
-    lat: 23.418,
-    address: 'Campus Residential Road, BIT Mesra, Ranchi',
-  },
-  {
-    name: 'Kanke Road Carpenter & Locksmith',
-    displayName: 'Kanke Road Carpenter & Locksmith — Mesra',
-    category: 'CARPENTER',
-    price: 29900,
-    hint: 'From ₹299 / lock or latch',
-    lng: 85.4411299,
-    lat: 23.4118828,
-    address: 'Mesra South Gate Road, Ranchi',
-  },
-  {
-    name: 'Ranchi Wall Painters & Seal',
-    displayName: 'Ranchi Wall Painters & Waterproofing — BIT Road',
-    category: 'PAINTER',
-    price: 59900,
-    hint: 'Per room ₹599+',
-    lng: 85.4358414,
-    lat: 23.416672,
-    address: 'BIT Road, Mesra, Ranchi',
-  },
-  {
-    name: 'CampusShift Hostel Packers',
-    displayName: 'CampusShift Packers & Movers — Kanke Road',
-    category: 'PACKERS_MOVERS',
-    price: 59900,
-    hint: 'Hostel & home shift ₹599+',
-    lng: 85.4133726,
-    lat: 23.4309448,
-    address: 'Kanke Road, Mesra, Ranchi',
-  },
-];
-
 function buildProviders() {
   const list = [];
   let idx = 0;
@@ -251,34 +167,6 @@ function buildProviders() {
     });
   }
 
-  // 8 verified demo listings inside/around BIT Mesra & PMC, Ranchi.
-  BIT_MESRA_PROVIDERS.forEach((p, n) => {
-    const seq = 100 + n;
-    const phoneSeq = idx + 3 + n;
-    list.push({
-      email: `helper${seq}@example.org`,
-      name: p.name,
-      phone: `90000000${String(phoneSeq).padStart(2, '0')}`,
-      displayName: p.displayName,
-      categories: [p.category],
-      experienceYears: 3 + (n % 8),
-      bio: `${BIOS[n % BIOS.length]} Serving BIT Mesra campus, PMC and nearby Kanke Road areas.`,
-      priceHint: p.hint,
-      basePricePaise: p.price,
-      serviceLocation: {
-        type: 'Point',
-        coordinates: [p.lng, p.lat],
-        address: p.address,
-        city: 'Ranchi',
-        state: 'Jharkhand',
-        pincode: '835215',
-      },
-      radiusKm: 20 + (n % 2) * 5,
-      verificationStatus: 'VERIFIED',
-      isSample: true,
-      isAvailable: true,
-    });
-  });
   return list;
 }
 

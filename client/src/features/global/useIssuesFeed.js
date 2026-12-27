@@ -7,7 +7,8 @@ export function useIssuesFeed(filters = {}) {
   const { i18n } = useTranslation();
   const [state, setState] = useState({ issues: [], pagination: null, loading: true, error: false });
   const [attempt, setAttempt] = useState(0);
-  const params = new URLSearchParams({ lang: currentLang(i18n.language) });
+  // General complaints may affect members across language and state boundaries.
+  const params = new URLSearchParams(filters.scope === 'GENERAL' ? {} : { lang: currentLang(i18n.language) });
   for (const [name, value] of Object.entries(filters)) {
     if (value != null && String(value).trim()) params.set(name, String(value).trim());
   }

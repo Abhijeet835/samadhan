@@ -32,6 +32,7 @@ export const registerHelperSchema = z.object({
   basePricePaise: z.coerce.number().int().min(100).max(5000000),
   serviceLocation: serviceLocationSchema,
   radiusKm: z.coerce.number().int().min(1).max(25).optional().default(5),
+  servesBitMesra: z.boolean().default(false),
   photoUrl: z.string().url().optional().or(z.literal('')).default(''),
 });
 
@@ -91,6 +92,7 @@ export const adminHelperQuerySchema = paginationQuerySchema.extend({
 });
 
 export const adminHelperPatchSchema = z.object({
+  campusReviewedAt: z.iso.datetime().optional(),
   verificationStatus: z.enum(['VERIFIED', 'REJECTED']).optional(),
   rejectionReason: z.string().max(300).trim().optional(),
   isHidden: z.boolean().optional(),

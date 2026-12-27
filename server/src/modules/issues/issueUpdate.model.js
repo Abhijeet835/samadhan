@@ -18,7 +18,7 @@ const issueUpdateSchema = new mongoose.Schema(
     // Phase 8B: non-status timeline events.
     kind: {
       type: String,
-      enum: ['STATUS', 'AUTHORITY_ASSIGNED', 'AUTHORITY_REPLY', 'PLATFORM_CREDIT', 'RESOLUTION_RECORDED', 'FUND_UTILIZATION'],
+      enum: ['STATUS', 'REVIEW_REQUESTED', 'AUTHORITY_ASSIGNED', 'AUTHORITY_REPLY', 'PLATFORM_CREDIT', 'RESOLUTION_RECORDED', 'FUND_UTILIZATION'],
       default: 'STATUS',
     },
     authorityId: { type: mongoose.Schema.Types.ObjectId, ref: 'Authority', default: null },
@@ -37,7 +37,7 @@ const issueUpdateSchema = new mongoose.Schema(
     note: {
       type: String,
       trim: true,
-      maxlength: [500, 'Note cannot exceed 500 characters'],
+      maxlength: [1000, 'Note cannot exceed 1000 characters'],
       default: '',
     },
   },

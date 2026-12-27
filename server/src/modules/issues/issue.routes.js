@@ -8,7 +8,7 @@ import { authenticate, optionalAuth } from '../../middleware/auth.middleware.js'
 import { validate } from '../../middleware/validate.middleware.js';
 import { rateLimit } from '../../middleware/rateLimit.middleware.js';
 import {
-  assistSchema,
+  assistSchema, escalationSchema,
   createIssueSchema,
   issueIdParamSchema,
   listIssuesQuerySchema,
@@ -50,6 +50,7 @@ router.param('issueId', (req, _res, next, value) => {
 
 router.get('/:issueId', optionalAuth, issueController.detail);
 router.get('/:issueId/social', socialController.getIssuePosts);
+router.post('/:issueId/escalate', authenticate, rateLimit({ max: 10, perUser: true }), validate(escalationSchema), issueController.escalate);
 router.post('/:issueId/support', authenticate, rateLimit({ max: 60, perUser: true }), validate(supportIssueSchema), issueController.support);
 router.get(
   '/:issueId/supporters',

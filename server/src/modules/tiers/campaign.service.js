@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 import Issue from '../issues/issue.model.js';
 import IssueSupport from '../issues/issueSupport.model.js';
 import AuditLog from './auditLog.model.js';
-import { matchAuthority } from '../authorities/authority.service.js';
+import { matchAuthority, appropriateAuthority } from '../authorities/authority.service.js';
 import Authority from '../authorities/authority.model.js';
 import IssueFlag from '../admin/issueFlag.model.js';
 import DispatchLog from '../dispatch/dispatchLog.model.js';
@@ -11,16 +11,20 @@ import SocialPost from '../social/socialPost.model.js';
 import { env } from '../../config/env.js';
 import { runDispatchRow } from '../dispatch/dispatch.service.js';
 import { getSetting } from '../wallet/wallet.service.js';
-import { meetsTarget, REVIEWED } from './outreach.service.js';
+import { meetsTarget, mayRefer, REVIEWED } from './outreach.service.js';
 import { generateBundle, publishPost } from '../social/social.service.js';
 import { notifyUsers } from '../notifications/notification.service.js';
 
 const OPEN = ['ACTIVE', 'ACKNOWLEDGED', 'IN_PROGRESS'];
+const queuedReason = { $or: [
+  { explosionTriggered: true },
+  { scope: 'GENERAL', reviewRequestedAt: { $type: 'date' } },
+] };
 
 // Claim in the same transaction as the vote. campaignDueAt is the durable
 // work queue. Only a successful claim schedules the fan-out and draft bundle.
 export async function claimSupportTarget(issue, session) {
-  if (issue.explosionTriggered || issue.issueType === 'POOL_FUNDS' ||
+  if (issue.isSample || issue.explosionTriggered || issue.issueType === 'POOL_FUNDS' ||
       !(issue.thresholdTarget > 0 && issue.supporterCount >= issue.thresholdTarget)) return false;
 
   const now = new Date();
@@ -60,7 +64,7 @@ export async function recheckSupportTarget(issue) {
 // can requeue work without duplicating the vote, notification or dispatch.
 export async function queueReviewedCampaign(issueId) {
   const result = await Issue.updateOne(
-    { _id: issueId, explosionTriggered: true, status: { $in: REVIEWED }, issueType: { $ne: 'POOL_FUNDS' } },
+    { _id: issueId, isSample: { $ne: true }, ...queuedReason, status: { $in: REVIEWED }, issueType: { $ne: 'POOL_FUNDS' } },
     { $set: { campaignDueAt: new Date() } }, { timestamps: false },
   );
   if (result.matchedCount) void processCampaign(issueId);
@@ -89,18 +93,18 @@ async function prepareCampaign(issue) {
     }
   }
   if (batch.length) await deliver(batch);
-  await generateBundle({ issueId, tier: 1, reviewOnly: true });
+  if (issue.scope !== 'GENERAL' || issue.allowSocial) await generateBundle({ issueId, tier: 1, reviewOnly: true });
   await Issue.updateOne({ _id: issueId }, { $set: { campaignPreparedAt: new Date() } }, { timestamps: false });
 }
 
 async function scheduleDispatch(issueId) {
   return mongoose.connection.transaction(async session => {
     const issue = await Issue.findOne({ _id: issueId, status: { $in: REVIEWED } }).session(session).lean();
-    if (!issue || !meetsTarget(issue) || await IssueFlag.exists({ issueId, dismissed: false }).session(session)) return [];
+    if (!issue || !mayRefer(issue) || await IssueFlag.exists({ issueId, dismissed: false }).session(session)) return [];
     const authority = issue.authorityId && await Authority.findOne({
       _id: issue.authorityId, isActive: true, isFallback: { $ne: true },
     }).session(session).lean();
-    if (!authority) return [];
+    if (!appropriateAuthority(issue, authority)) return [];
 
     const claimed = await Issue.updateOne(
       { _id: issueId, tiersReached: { $ne: 2 } },
@@ -108,7 +112,7 @@ async function scheduleDispatch(issueId) {
     );
     if (claimed.modifiedCount) {
       await AuditLog.create([{ action: 'TIER_CLAIMED', issueId, tier: 2, meta: { authorityId: authority._id } }], { session });
-      const channels = env.n8nWebhookUrl ? ['EMAIL', 'N8N_WEBHOOK'] : ['EMAIL'];
+      const channels = env.n8nWebhookUrl && issue.scope !== 'GENERAL' ? ['EMAIL', 'N8N_WEBHOOK'] : ['EMAIL'];
       await DispatchLog.insertMany(channels.map(channel => ({
         issueId, tier: 2, channel, authorityId: authority._id,
       })), { session, ordered: true });
@@ -125,12 +129,12 @@ async function scheduleDispatch(issueId) {
 
 async function deliverReviewedCampaign(issueId) {
   const issue = await Issue.findById(issueId).lean();
-  if (!issue || !meetsTarget(issue) || !REVIEWED.includes(issue.status) ||
+  if (!issue || (!meetsTarget(issue) && !mayRefer(issue)) || !REVIEWED.includes(issue.status) ||
       await IssueFlag.exists({ issueId, dismissed: false })) return;
   const pending = await scheduleDispatch(issueId);
   for (const row of pending) await runDispatchRow(row._id);
 
-  if (await getSetting('socialPublishMode') !== 'AUTO') return;
+  if (issue.scope === 'GENERAL' || await getSetting('socialPublishMode') !== 'AUTO') return;
   // Automatic captions use bounded, factual templates. Regenerated AI drafts
   // stay in the review queue until an admin explicitly publishes them.
   const drafts = await SocialPost.find({
@@ -153,12 +157,12 @@ export async function processCampaign(issueId) {
   const lease = new Date(Date.now() + 5 * 60_000);
   try {
     const issue = await Issue.findOneAndUpdate({
-      _id: issueId, campaignDueAt: { $lte: new Date() }, status: { $in: OPEN },
-      issueType: { $ne: 'POOL_FUNDS' }, explosionTriggered: true,
+      _id: issueId, isSample: { $ne: true }, campaignDueAt: { $lte: new Date() }, status: { $in: OPEN },
+      issueType: { $ne: 'POOL_FUNDS' }, ...queuedReason,
     }, { $set: { campaignDueAt: lease } }, { returnDocument: 'after', timestamps: false })
       .select('+campaignPreparedAt').lean();
     if (!issue) return;
-    if (!issue.campaignPreparedAt) await prepareCampaign(issue);
+    if (meetsTarget(issue) && !issue.campaignPreparedAt) await prepareCampaign(issue);
     await deliverReviewedCampaign(issueId);
     await Issue.updateOne({ _id: issueId, campaignDueAt: lease }, { $unset: { campaignDueAt: 1 } }, { timestamps: false });
   } catch (error) {
@@ -167,7 +171,7 @@ export async function processCampaign(issueId) {
 }
 
 export async function sweepCampaigns() {
-  const pending = await Issue.find({ campaignDueAt: { $lte: new Date() }, status: { $in: OPEN } })
+  const pending = await Issue.find({ isSample: { $ne: true }, campaignDueAt: { $lte: new Date() }, status: { $in: OPEN } })
     .sort({ campaignDueAt: 1 }).select('_id').limit(25).lean();
   for (const { _id } of pending) await processCampaign(_id);
   return pending.length;

@@ -9,6 +9,7 @@ import {
 import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/context/AuthContext';
+import CampusLinks from '@/features/local/CampusLinks';
 import HelperCard from '@/features/local/HelperCard';
 import { useGeolocation } from '@/features/maps/useGeolocation';
 import {
@@ -201,7 +202,20 @@ export default function LocalHomePage() {
         ) : !result.items.length ? (
           <div className="quiet-panel flex flex-col items-center gap-4 text-center sm:py-12">
             <SearchX className="text-muted-foreground" size={30} />
-            <p>{t(location ? 'local.noneWithin' : 'local.emptySearch', { km: radiusKm })}</p>
+            {result.campus === 'BIT_MESRA' ? (
+              <>
+                <div className="max-w-md space-y-2">
+                  <h3 className="text-xl font-bold text-foreground">{t('campus.empty')}</h3>
+                  <p className="text-sm leading-relaxed text-muted-foreground">{t('campus.criteria')}</p>
+                </div>
+                <CampusLinks />
+              </>
+            ) : (
+              <>
+                <p>{t(location ? 'local.noneWithin' : 'local.emptySearch', { km: radiusKm })}</p>
+                {!hasFilters && page === 1 && <p className="max-w-lg text-sm text-muted-foreground">{t('local.realOnly')}</p>}
+              </>
+            )}
             {location && radiusKm < 25 && <Button onClick={() => change({ km: '25' })}>{t('local.expand')}</Button>}
             {(hasFilters || page > 1) && <button type="button" className="text-link" onClick={clear}>{t('local.browseAllCta')}</button>}
           </div>

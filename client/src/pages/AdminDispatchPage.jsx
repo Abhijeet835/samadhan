@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import { Building2, Eye, Inbox, Loader2, Plus, RefreshCw, Send } from 'lucide-react';
 
-import { ISSUE_CATEGORIES, normalizeCategoryKey } from '@/features/global/constants';
+import { categoriesFor, normalizeCategoryKey } from '@/features/global/constants';
 import api from '@/lib/api';
 import { getErrorMessage } from '@/lib/errors';
 import { Button } from '@/components/ui/button';
@@ -203,7 +203,7 @@ function DispatchLogTab() {
 }
 
 const EMPTY_AUTHORITY = {
-  nameEn: '', nameHi: '', department: '', categories: [], cityKeys: '',
+  scope: 'LOCAL', nameEn: '', nameHi: '', department: '', categories: [], cityKeys: '',
   email: '', handles: { x: '', facebook: '', instagram: '' }, isActive: true, isFallback: false,
 };
 
@@ -237,7 +237,7 @@ function AuthoritiesTab() {
     setEditing(authority?._id ?? 'new');
     setForm(
       authority
-        ? { ...authority, categories: authority.categories.map(normalizeCategoryKey), cityKeys: authority.cityKeys.join(', '), handles: { x: '', facebook: '', instagram: '', ...authority.handles } }
+        ? { scope: 'LOCAL', ...authority, categories: authority.categories.map(normalizeCategoryKey), cityKeys: authority.cityKeys.join(', '), handles: { x: '', facebook: '', instagram: '', ...authority.handles } }
         : EMPTY_AUTHORITY,
     );
   }
@@ -310,12 +310,13 @@ function AuthoritiesTab() {
                     </div>
                     <Button variant="outline" size="sm" onClick={() => openEdit(authority)}>{t('authority.edit')}</Button>
                   </div>
-                  <p className="mt-1 text-xs text-slate-500">{authority.department} · {authority.cityKeys.join(', ')}</p>
+                  <p className="mt-1 text-xs text-slate-500">{authority.department} · {authority.scope === 'GENERAL' ? t('general.label') : authority.cityKeys.join(', ')}</p>
                   <p className="mt-0.5 truncate text-xs text-slate-400">{authority.email}</p>
                   <div className="mt-2 flex flex-wrap gap-1">
                     {authority.categories.map((c) => (
                       <span key={c} className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">{c === '*' ? t('issues.feed.categoryAll') : t(`issues.categories.${normalizeCategoryKey(c)}`)}</span>
                     ))}
+                    {authority.sampleInbox && <span className="text-xs font-semibold text-amber-800">{t('outreach.SAMPLE_AUTHORITY')}</span>}
                     {authority.isFallback && (
                       <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700">{t('authority.fallbackBadge')}</span>
                     )}
@@ -337,6 +338,14 @@ function AuthoritiesTab() {
         maxWidth="max-w-lg"
       >
         <form className="space-y-3" onSubmit={event => { event.preventDefault(); save(); }}>
+          <label className={labelClass}>{t('general.kind')}
+            <select className={inputClass} value={form.scope} disabled={editing !== 'new'}
+              onChange={e => setForm({ ...form, scope: e.target.value, categories: [], cityKeys: '', isFallback: false })}>
+              <option value="LOCAL">{t('general.local')}</option>
+              <option value="GENERAL">{t('general.label')}</option>
+            </select>
+          </label>
+          {form.scope === 'GENERAL' && <p className="text-sm text-muted-foreground">{t('general.routing')}</p>}
           <div>
             <label htmlFor="authority-nameEn" className={labelClass}>{t('authority.nameEn')}</label>
             <input id="authority-nameEn" required className={inputClass} value={form.nameEn} onChange={(e) => setForm({ ...form, nameEn: e.target.value })} />
@@ -353,14 +362,14 @@ function AuthoritiesTab() {
             <label htmlFor="authority-email" className={labelClass}>{t('authority.email')}</label>
             <input id="authority-email" required className={inputClass} type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
           </div>
-          <div>
+          {form.scope !== 'GENERAL' && <div>
             <label htmlFor="authority-cityKeys" className={labelClass}>{t('authority.cityKeys')}</label>
             <input id="authority-cityKeys" required className={inputClass} value={form.cityKeys} onChange={(e) => setForm({ ...form, cityKeys: e.target.value })} placeholder={t('authority.example')} />
-          </div>
+          </div>}
           <fieldset>
             <legend className={labelClass}>{t('authority.categories')}</legend>
             <div className="flex flex-wrap gap-2">
-              {['*', ...ISSUE_CATEGORIES].map(category => {
+              {['*', ...categoriesFor(form.scope)].map(category => {
                 const selected = form.categories.includes(category);
                 return (
                   <button key={category} type="button" aria-pressed={selected}
@@ -394,10 +403,10 @@ function AuthoritiesTab() {
               <input type="checkbox" checked={form.isActive} onChange={(e) => setForm({ ...form, isActive: e.target.checked })} />
               {t('authority.active')}
             </label>
-            <label className="flex items-center gap-2">
+            {form.scope !== 'GENERAL' && <label className="flex items-center gap-2">
               <input type="checkbox" checked={form.isFallback} onChange={(e) => setForm({ ...form, isFallback: e.target.checked })} />
               {t('authority.fallback')}
-            </label>
+            </label>}
           </div>
           <Button className="w-full gap-2" disabled={saving || !form.categories.length} type="submit">
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}

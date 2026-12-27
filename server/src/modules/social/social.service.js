@@ -97,6 +97,7 @@ export async function generateBundle({ issueId, tier, reviewOnly = false }) {
   }
   
   if (issue.status === 'REJECTED') throw new ApiError('Issue not found', 404, 'ISSUE_NOT_FOUND');
+  if (issue.scope === 'GENERAL' && !issue.allowSocial) throw new ApiError('This report has no social consent.', 409, 'OUTREACH_NOT_APPROVED');
   const authority = issue.authorityId
     ? await Authority.findById(issue.authorityId).lean()
     : null;
@@ -107,7 +108,7 @@ export async function generateBundle({ issueId, tier, reviewOnly = false }) {
   let generationSource = 'TEMPLATE';
   let geminiResult = null;
   
-  if (!reviewOnly && !issue.outreachDemo && env.geminiApiKey && env.geminiModel) {
+  if (!reviewOnly && !issue.isSample && !issue.outreachDemo && env.geminiApiKey && env.geminiModel) {
     const shareUrl = buildShareUrl(issueId, 'X');
     geminiResult = await generateWithGemini({ issue, authority, shareUrl, tier });
     
@@ -145,6 +146,7 @@ export async function generateBundle({ issueId, tier, reviewOnly = false }) {
       ...content,
       imageUrl,
       generationSource,
+      manualReview: issue.scope === 'GENERAL',
       status: 'GENERATED',
     };
     
@@ -173,7 +175,7 @@ export async function generateBundle({ issueId, tier, reviewOnly = false }) {
   }
   
   // Publishing happens in background (AUTO mode) or on demand (REVIEW mode)
-  const socialPublishMode = reviewOnly ? 'REVIEW' : await getSetting('socialPublishMode').catch(() => 'REVIEW');
+  const socialPublishMode = reviewOnly || issue.scope === 'GENERAL' ? 'REVIEW' : await getSetting('socialPublishMode').catch(() => 'REVIEW');
   
   const done = (async () => {
     if (socialPublishMode === 'AUTO') {
@@ -235,6 +237,9 @@ export async function publishPost(postId, { automatic = false } = {}) {
 
   const issue = await Issue.findOne({ _id: post.issueId, status: { $in: openStatuses } }).lean();
   if (!issue) throw new ApiError('This report is no longer open.', 409, 'ISSUE_NOT_OPEN');
+  if (issue.scope === 'GENERAL' && (automatic || !issue.allowSocial)) {
+    throw new ApiError('Manual review and consent required.', 409, 'OUTREACH_NOT_APPROVED');
+  }
   const policy = await outreachPolicy(issue);
   if (['FLAGS_OPEN', 'REVIEW_REQUIRED', 'TARGET_PENDING'].includes(policy)) {
     throw new ApiError('The report needs approval, support and cleared flags.', 409, 'OUTREACH_NOT_APPROVED');
@@ -339,7 +344,7 @@ export async function regeneratePost(postId, actorId) {
   let generationSource = 'TEMPLATE';
   let content;
   
-  if (!issue.outreachDemo && env.geminiApiKey && env.geminiModel) {
+  if (!issue.isSample && !issue.outreachDemo && env.geminiApiKey && env.geminiModel) {
     const geminiResult = await generateWithGemini({ issue, authority, shareUrl, tier: post.tier });
     if (geminiResult.success && geminiResult.posts[post.platform]) {
       generationSource = 'GEMINI';
@@ -451,10 +456,10 @@ export async function removeIssuePostsRemote(issueId) {
  */
 export async function getIssuePosts(issueId) {
   const issue = await Issue.findById(issueId).lean();
-  if (!issue || issue.status === 'REJECTED') {
+  if (!issue || issue.isSample || issue.status === 'REJECTED') {
     throw new ApiError('Issue not found', 404, 'ISSUE_NOT_FOUND');
   }
-  if (issue.tier === 0) {
+  if (issue.tier === 0 || (issue.scope === 'GENERAL' && !issue.allowSocial)) {
     return { posts: [], reachBySource: {} };
   }
 
@@ -478,11 +483,13 @@ export async function getIssuePosts(issueId) {
  */
 export async function getTrending({ page = 1, limit = 20, category, city, lang } = {}) {
   const andClauses = [{ explosionTriggered: true, issueType: { $ne: 'POOL_FUNDS' } }];
+  andClauses.push({ $or: [{ scope: { $ne: 'GENERAL' } }, { allowSocial: true }] });
   const langClause = lang ? buildIssueLanguageFilter(lang) : null;
   if (langClause) andClauses.push(langClause);
 
   const filter = {
     $and: andClauses,
+    isSample: { $ne: true },
     status: { $nin: ['REJECTED', 'CLOSED'] },
   };
 
@@ -516,7 +523,7 @@ export async function getTrending({ page = 1, limit = 20, category, city, lang }
       },
     },
     { $sort: { tier: -1, totalReach: -1, supporterCount: -1, _id: -1 } },
-    { $unset: ['campaignDueAt', 'reporterId'] },
+    { $unset: ['campaignDueAt', 'campaignPreparedAt', 'generalKey', 'reporterId'] },
     { $skip: (page - 1) * limit },
     { $limit: limit },
   ];
@@ -552,7 +559,7 @@ export async function listPosts({ page = 1, limit = 20, status, platform, issueI
       .sort({ createdAt: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
-      .populate('issueId', 'title status explosionTriggered supporterCount thresholdTarget outreachDemo tier fundPaise')
+      .populate('issueId', 'title status explosionTriggered supporterCount thresholdTarget scope allowSocial outreachDemo tier fundPaise')
       .lean(),
     SocialPost.countDocuments(filter),
     getSetting('socialPublishMode').catch(() => 'REVIEW'),

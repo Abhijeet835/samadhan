@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 const schema = new mongoose.Schema({
   _id: { type: String, required: true },
   requests: { type: Number, required: true },
+  chatRequests: Number,
   expiresAt: { type: Date, required: true, expires: 0 },
 });
 export default mongoose.model('AiUsage', schema);

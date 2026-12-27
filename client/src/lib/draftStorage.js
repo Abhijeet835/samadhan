@@ -18,7 +18,8 @@ export function saveDraft(userId, draft) {
       description: draft.description ?? '',
       urgency: draft.urgency ?? '',
       hideName: !!draft.hideName,
-      location: draft.location ?? null,
+      ...(draft.scope === 'GENERAL' ? { scope: 'GENERAL', topic: draft.topic, desiredOutcome: draft.desiredOutcome } : {}),
+      location: draft.scope === 'GENERAL' ? null : draft.location ?? null,
       step: draft.step ?? 0,
     };
     localStorage.setItem(keyFor(userId), JSON.stringify(payload));

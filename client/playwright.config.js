@@ -21,7 +21,7 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   webServer: [
-    { command: 'node scripts/preview.mjs 5102 5182', cwd: '../server', env: { INIT_CWD: resolve('../server') }, url: api + '/api/health', timeout: 120_000 },
+    { command: 'node scripts/preview.mjs 5102 5182 --accepted-visit', cwd: '../server', env: { INIT_CWD: resolve('../server') }, url: api + '/api/health', timeout: 120_000 },
     { command: 'npm run dev -- --port 5182 --host 127.0.0.1 --strictPort', url: baseURL,
       env: { VITE_API_URL: api + '/api' }, timeout: 60_000 },
   ],

@@ -40,6 +40,7 @@ export default function HelperCard({ helper, category }) {
         </div>
       </Link>
       <div className="mt-4 flex flex-wrap gap-1.5">
+        {helper.servesBitMesra && <span className="rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900">{t('campus.serves')}</span>}
         {helper.categories.map(key => (
           <span key={key} className="rounded-lg bg-secondary px-2.5 py-1 text-xs font-semibold text-primary">
             {t(`local.categories.${normalizeLocalCat(key)}`)}

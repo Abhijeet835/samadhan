@@ -77,7 +77,8 @@ export function AuthProvider({ children }) {
 
   function redirectAfterAuth(authUser) {
     if (/^\/(?![\\/])/.test(location.state?.from ?? '')) {
-      navigate(location.state.from, { replace: true });
+      const assistantDraft = ['/report', '/report?scope=GENERAL'].includes(location.state.from) && location.state.assistantDraft;
+      navigate(location.state.from, { replace: true, state: assistantDraft ? { assistantDraft } : undefined });
       return;
     }
     if (authUser.role === 'ADMIN') {

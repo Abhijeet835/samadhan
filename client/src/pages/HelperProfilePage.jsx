@@ -169,6 +169,7 @@ export default function HelperProfilePage() {
                 </span>
               </p>
               <div className="mt-2 flex flex-wrap items-center gap-2">
+                {helper.servesBitMesra && <span className="chip">{t('campus.serves')}</span>}
                 {helper.categories.map((c) => (
                   <span key={c} className="rounded-full bg-teal-50 px-2.5 py-0.5 text-[11px] font-semibold text-teal-800">
                     {t(`local.categories.${normalizeLocalCat(c)}`)}
@@ -283,7 +284,7 @@ export default function HelperProfilePage() {
               <form onSubmit={submitReview} className="mt-3 space-y-3">
                 <div className="flex gap-1">
                   {[1, 2, 3, 4, 5].map((n) => (
-                    <button key={n} type="button" onClick={() => setRating(n)} aria-label={`${n} stars`}>
+                    <button key={n} type="button" onClick={() => setRating(n)} aria-label={t('local.reviewStars', { count: n })} aria-pressed={n === rating}>
                       <Star className={cn('h-7 w-7 transition-colors', n <= rating ? 'fill-amber-400 text-amber-400' : 'text-slate-200 hover:text-amber-300')} />
                     </button>
                   ))}

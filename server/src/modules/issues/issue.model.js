@@ -2,6 +2,8 @@ import mongoose from 'mongoose';
 
 import { normalizeIndianState } from '../../constants/indiaLocations.js';
 
+export const GENERAL_CATEGORIES = ['SCHOLARSHIPS_BENEFITS', 'EDUCATION_ADMIN', 'GOVERNMENT_SERVICES', 'PUBLIC_POLICY'];
+
 export const ISSUE_CATEGORIES = [
   'BROKEN_ROADS',
   'SEWAGE_DRAINAGE',
@@ -10,6 +12,7 @@ export const ISSUE_CATEGORIES = [
   'STRAY_ANIMALS',
   'EDUCATION_INFRA',
   'PUBLIC_FACILITIES',
+  ...GENERAL_CATEGORIES,
   'OTHER',
 ];
 
@@ -128,6 +131,32 @@ const utilizationItemSchema = new mongoose.Schema(
   { _id: false },
 );
 
+const pointSchema = new mongoose.Schema({
+  type: {
+    type: String,
+    enum: ['Point'],
+    default: 'Point',
+  },
+  coordinates: {
+    type: [Number], // [longitude, latitude]
+    required: true,
+    validate: {
+      validator: (value) =>
+        value.length === 2 &&
+        value[0] >= -180 && value[0] <= 180 &&
+        value[1] >= -90 && value[1] <= 90,
+      message: 'coordinates must be [longitude, latitude]',
+    },
+  },
+  country: { type: String, default: 'India' },
+  address: String,
+  addressHi: String,
+  city: String,
+  cityHi: String,
+  state: { type: String, set: normalizeIndianState },
+  pincode: String,
+}, { _id: false });
+
 const issueSchema = new mongoose.Schema(
   {
     title: {
@@ -195,6 +224,7 @@ const issueSchema = new mongoose.Schema(
       index: true,
     },
     explosionTriggeredAt: Date,
+    isSample: { type: Boolean, default: false, immutable: true },
     outreachDemo: { type: Boolean, default: false },
     campaignPreparedAt: { type: Date, select: false },
     campaignDueAt: { type: Date, select: false },
@@ -206,31 +236,13 @@ const issueSchema = new mongoose.Schema(
         message: 'At most 3 photos are allowed',
       },
     },
-    location: {
-      type: {
-        type: String,
-        enum: ['Point'],
-        default: 'Point',
-      },
-      coordinates: {
-        type: [Number], // [longitude, latitude]
-        required: true,
-        validate: {
-          validator: (value) =>
-            value.length === 2 &&
-            value[0] >= -180 && value[0] <= 180 &&
-            value[1] >= -90 && value[1] <= 90,
-          message: 'coordinates must be [longitude, latitude]',
-        },
-      },
-      country: { type: String, default: 'India' },
-      address: String,
-      addressHi: String,
-      city: String,
-      cityHi: String,
-      state: { type: String, set: normalizeIndianState },
-      pincode: String,
-    },
+    scope: { type: String, enum: ['LOCAL', 'GENERAL'], default: 'LOCAL', immutable: true },
+    topic: { type: String, trim: true, maxlength: 120, required() { return this.scope === 'GENERAL'; } },
+    desiredOutcome: { type: String, trim: true, maxlength: 400, required() { return this.scope === 'GENERAL'; } },
+    allowSocial: { type: Boolean, default: false, immutable: true },
+    reviewRequestedAt: Date,
+    generalKey: { type: String, select: false },
+    location: { type: pointSchema, default: undefined, required() { return this.scope !== 'GENERAL'; } },
     reporterId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
@@ -331,6 +343,8 @@ const issueSchema = new mongoose.Schema(
   },
 );
 
+issueSchema.index({ generalKey: 1, createdAt: -1 }, { partialFilterExpression: { generalKey: { $exists: true } } });
+issueSchema.index({ reviewRequestedAt: 1, status: 1 }, { partialFilterExpression: { reviewRequestedAt: { $exists: true } } });
 issueSchema.index({ location: '2dsphere' });
 issueSchema.index({ campaignDueAt: 1 }, { sparse: true });
 issueSchema.index({ createdAt: -1, _id: -1 });

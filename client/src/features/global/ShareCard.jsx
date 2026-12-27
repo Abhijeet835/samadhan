@@ -15,7 +15,7 @@ export const ShareCardRender = forwardRef(function ShareCardRender({ issue: rawI
   const url = window.location.origin + '/issues/' + issue._id;
   const preview = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);
   const title = issue.title ?? '';
-  const city = issue.location?.city ?? '';
+  const city = issue.topic || issue.location?.city || '';
   const photo = issue.photos?.[0];
 
   return (

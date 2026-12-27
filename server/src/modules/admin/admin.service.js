@@ -1,3 +1,5 @@
+import { appropriateAuthority } from '../authorities/authority.service.js';
+import { assertNoPrivateDetails } from '../../utils/privateDetails.js';
 import { queueReviewedCampaign } from '../tiers/campaign.service.js';
 import mongoose from 'mongoose';
 
@@ -26,12 +28,16 @@ const TERMINAL = ['CLOSED', 'REJECTED'];
 const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // ---------- Issues ----------
-export async function listAdminIssues({ page = 1, limit = 20, q, status, tier, category, city, flagged, hasFailedActions, exploded, sort = 'newest' }) {
-  const filter = {};
+export async function listAdminIssues({ page = 1, limit = 20, q, status, tier, category, city, reviewRequested, flagged, hasFailedActions, exploded, sort = 'newest' }) {
+  const filter = { isSample: { $ne: true } };
   const and = [];
+  if (reviewRequested === 'true') {
+    filter.reviewRequestedAt = { $type: 'date' };
+    and.push({ status: { $in: ['ACTIVE', 'ACKNOWLEDGED', 'IN_PROGRESS'] } });
+  }
   if (q) {
     const rx = new RegExp(esc(q), 'i');
-    and.push({ $or: [{ title: rx }, { titleHi: rx }, { 'location.city': rx }, { 'location.cityHi': rx }, { 'location.state': rx }] });
+    and.push({ $or: [{ topic: rx }, { title: rx }, { titleHi: rx }, { 'location.city': rx }, { 'location.cityHi': rx }, { 'location.state': rx }] });
   }
   if (status) filter.status = status;
   if (tier !== undefined && tier !== '') filter.tier = Number(tier);
@@ -46,7 +52,7 @@ export async function listAdminIssues({ page = 1, limit = 20, q, status, tier, c
     and.push({ _id: { $in: [...new Set([...d, ...s].map(String))] } });
   }
   if (exploded === 'true') {
-    and.push({ $or: [{ explosionTriggered: true }, { tier: { $gte: 1 } }] });
+    and.push({ $or: [{ explosionTriggered: true }, { scope: { $ne: 'GENERAL' }, tier: { $gte: 1 } }] });
   }
   if (and.length) filter.$and = and;
   const sortMap = { newest: { createdAt: -1, _id: -1 }, supporters: { supporterCount: -1, _id: -1 }, tier: { tier: -1, supporterCount: -1, _id: -1 } };
@@ -63,6 +69,7 @@ export async function listAdminIssues({ page = 1, limit = 20, q, status, tier, c
   ]);
   const items = rows.map((r) => ({
     _id: r._id, title: r.title, titleHi: r.titleHi ?? '', language: r.issueLang || r.language || 'en',
+    scope: r.scope || 'LOCAL', topic: r.topic, reviewRequestedAt: r.reviewRequestedAt,
     category: r.category, issueType: r.issueType || 'SOCIAL_EXPLOSION',
     status: r.status, tier: r.tier, explosionTriggered: !!r.explosionTriggered,
     thresholdTarget: r.thresholdTarget, importance: r.importance, supporterCount: r.supporterCount,
@@ -101,7 +108,7 @@ export async function assignAuthority(issueId, authorityId, actor) {
     const authority = authorityId && await Authority.findOne({
       _id: authorityId, isActive: true, isFallback: { $ne: true },
     }).session(session);
-    if (authorityId && !authority) throw new ApiError('Select an active authority.', 400, 'VALIDATION_ERROR');
+    if (authorityId && !appropriateAuthority(current, authority)) throw new ApiError('Select an active authority.', 400, 'VALIDATION_ERROR');
     if (current.authorityManuallySet && String(current.authorityId ?? '') === String(authorityId ?? '')) return current;
     const before = snapshot('issue', current);
     current.authorityId = authority?._id ?? null;
@@ -126,6 +133,7 @@ export async function authorityReply(issueId, message, authorityId, actor) {
     const current = await Issue.findById(issueId).session(session);
     if (!current) throw new ApiError('Issue not found.', 404, 'ISSUE_NOT_FOUND');
     if (TERMINAL.includes(current.status)) throw new ApiError('This report is closed.', 409, 'ISSUE_NOT_OPEN');
+    if (current.scope === 'GENERAL') assertNoPrivateDetails(message);
     if (!current.authorityId || (authorityId && String(current.authorityId) !== String(authorityId)) ||
         !await Authority.exists({ _id: current.authorityId, isActive: true }).session(session)) {
       throw new ApiError('Check the assigned authority before recording a reply.', 409, 'AUTHORITY_CHANGED');

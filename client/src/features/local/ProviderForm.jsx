@@ -24,6 +24,7 @@ function initialValues(helper, user) {
     categories: (helper?.categories || []).map(normalizeLocalCat),
     photoUrl: helper?.photoUrl ?? '',
     radiusKm: helper?.radiusKm ?? 5,
+    servesBitMesra: helper?.servesBitMesra === true,
     state: area?.state || '', city: area?.city || '', pincode: area?.pincode || '',
     lat: area?.coordinates?.[1] ?? '', lng: area?.coordinates?.[0] ?? '',
   };
@@ -92,6 +93,7 @@ export default function ProviderForm({ helper, onSaved }) {
         experienceYears: Number(form.experienceYears), categories: selected,
         basePricePaise: Math.round(Number(form.price) * 100),
         radiusKm: Number(form.radiusKm),
+        servesBitMesra: form.state === 'Jharkhand' && form.servesBitMesra,
         ...(form.photoUrl !== helper?.photoUrl && { photoUrl: form.photoUrl }),
         serviceLocation: {
           state: form.state, city: form.city.trim(), pincode: form.pincode,
@@ -195,6 +197,16 @@ export default function ProviderForm({ helper, onSaved }) {
             <input {...input('radiusKm')} type="number" min={1} max={25} required />
           </label>
         </div>
+        {form.state === 'Jharkhand' && (
+          <div className="flex items-start gap-3 rounded-xl bg-secondary p-4 text-sm">
+            <input id="mesra-coverage" aria-describedby="mesra-review" type="checkbox" checked={form.servesBitMesra} className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
+              onChange={event => patch({ servesBitMesra: event.target.checked })} />
+            <div>
+              <label htmlFor="mesra-coverage" className="font-bold">{t('campus.optIn')}</label>
+              <p id="mesra-review" className="mt-1">{t('campus.review')}</p>
+            </div>
+          </div>
+        )}
         <details>
           <summary className="cursor-pointer text-sm font-semibold text-primary">{t('report.coordinates')}</summary>
           <div className="mt-3 grid grid-cols-2 gap-3">

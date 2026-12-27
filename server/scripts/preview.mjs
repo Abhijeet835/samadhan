@@ -7,7 +7,7 @@ const port = Number(process.argv[2] || 5000);
 const clientPort = Number(process.argv[3] || 5173);
 const replica = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
 for (const key of Object.keys(process.env)) {
-  if (/^(SMTP|CLOUDINARY|N8N|GEMINI|TELEGRAM|BUFFER|REDDIT|UPLOAD_POST|DISPATCH|ENABLE_LIVE|CRON)_/i.test(key)) delete process.env[key];
+  if (/^(SMTP|RESEND|CLOUDINARY|N8N|GEMINI|TELEGRAM|BUFFER|REDDIT|UPLOAD_POST|DISPATCH|ENABLE_LIVE|CRON)_/i.test(key)) delete process.env[key];
 }
 Object.assign(process.env, {
   NODE_ENV: 'preview', ENABLE_LIVE_OUTREACH: 'false', ENABLE_MEMBER_EMAIL: 'false', ENABLE_CRON: 'false', MONGO_URI: replica.getUri('preview'), JWT_SECRET: randomBytes(48).toString('hex'),
@@ -31,6 +31,21 @@ try {
   await seedAuthorities();
   await seedProviders();
   await seedReports();
+  // Only the isolated browser suite needs a visit whose time has already arrived.
+  if (process.argv.includes('--accepted-visit')) {
+    const provider = await mongoose.model('User').findOne({ email: 'provider@samadhan.local' });
+    const consumer = await mongoose.model('User').findOne({ email: 'demo.neighbour1@samadhan.local' });
+    const listing = await mongoose.model('Helper').findOne({ userId: provider._id });
+    const day = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    await mongoose.model('Booking').create({
+      consumerId: consumer._id, providerUserId: provider._id, helperId: listing._id,
+      category: listing.categories[0], serviceTitle: 'Preview visit', serviceAddress: { address: 'Preview library entrance' },
+      amountPaise: listing.basePricePaise, paymentStatus: 'DIRECT', commissionPaise: 0, commissionRatePercent: 0,
+      providerPayoutPaise: 0, status: 'ACCEPTED', acceptedAt: new Date(day + 'T06:00:00+05:30'),
+      scheduledDate: day, startsAt: new Date(day + 'T07:00:00+05:30'), timeSlot: '07:00 AM - 09:00 AM',
+      idempotencyKey: 'preview:accepted-visit',
+    });
+  }
   const check = await verifyData();
   if (!check.ok) throw new Error(check.violations.join('\n'));
   console.log('[preview] Integrity checks passed', check.summary);

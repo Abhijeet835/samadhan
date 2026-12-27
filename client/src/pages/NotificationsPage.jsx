@@ -22,6 +22,7 @@ const ISSUE_TYPES = [
 ];
 
 function deepLink(n) {
+  if (n.type === 'ISSUE_REVIEW_REQUESTED') return '/admin/issues/' + n.payload?.issueId;
   if (ISSUE_TYPES.includes(n.type)) return `/issues/${n.payload?.issueId}`;
   if (n.type === 'HELPER_NEW_CONNECT') return '/local/dashboard?tab=contacts';
   if (n.type === 'HELPER_NEW_REVIEW') return '/local/dashboard?tab=reviews';

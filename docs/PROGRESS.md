@@ -761,3 +761,25 @@ Copy this block and fill it in at the end of each phase:
 3. Switch to Hindi. Check issue pins and download the share card for an acknowledged report that reached its target.
 
 Local verification passed with 180 server tests, 29 client tests, six browser journeys and ten smoke checks. Live integrations and deployment remain unverified.
+
+## Phase 11 · General complaints, assisted reporting and verified services
+
+**Completed 2026-12-27** in the local workspace.
+
+### Backend
+- [x] Added general reports, anonymous public timelines, reporter-requested escalation, manual institutional routing and social consent. Added read-only assistant tools, HTTPS mail delivery, reviewed campus coverage and booking conflict checks.
+- [x] Excluded sample listings and marked reports from public discovery. Kept historical finances intact.
+
+### Frontend
+- [x] Added English and Hindi complaint forms, filters, escalation tracking, admin review queues, the assistant and official campus links. Added mobile and booking browser journeys.
+
+### Documentation
+- [x] Updated [API routes](API.md) and [deployment](DEPLOYMENT.md) including the existing Vercel and Render targets.
+
+### Manual test checklist
+1. In local preview ask the assistant about a delayed college transcript. Sign in and publish with an institution and outcome. Check that no map, profile name or applicant ID is shown.
+2. Request escalation. As moderator select a GENERAL institution and acknowledge. Check for one email preview, no public post and no vote requirement.
+3. Search for BIT Mesra. Check that sample providers are absent. In the browser suite test competing reservations, cancellation, accepted work, customer confirmation and a review.
+4. Switch to Hindi and check the general complaint form, the assistant and campus resources.
+
+Local verification passed with 213 server tests, 29 client tests, ten browser journeys and 14 deployment smoke checks. The client build, translation audit, accessibility lint, service worker check and isolated API startup passed. The browser checks use isolated recipients. No live email or social channel is needed to run them.

@@ -5,6 +5,7 @@ import { formatTxnDate } from '@/features/wallet/money';
 
 const KIND_META = {
   PLATFORM_CREDIT: { icon: BadgeIndianRupee, color: 'bg-teal-500', label: 'issues.timeline.platformCredit' },
+  REVIEW_REQUESTED: { icon: MessageSquare, color: 'bg-teal-600', label: 'issues.timeline.reviewRequested' },
   AUTHORITY_REPLY: { icon: MessageSquare, color: 'bg-violet-500', label: 'issues.timeline.authorityReply' },
   AUTHORITY_ASSIGNED: { icon: Building2, color: 'bg-blue-500', label: 'issues.timeline.authorityAssigned' },
   RESOLUTION_RECORDED: { icon: CheckCircle2, color: 'bg-emerald-600', label: 'issues.timeline.resolutionRecorded' },

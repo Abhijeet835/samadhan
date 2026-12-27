@@ -260,13 +260,52 @@ describe('Connect-before-contact', () => {
     expect(again.body.data.remainingToday).toBe(9); // no quota consumed
   });
 
-  it('isSample helpers: whatsappUrl null + isSample flag', async () => {
-    const { helper } = await makeHelper({ isSample: true });
+  it('excludes samples from list, map, public profile and contact', async () => {
+    const { helper } = await makeHelper({ isSample: true, displayName: 'SampleListing' });
     const seeker = await makeUser();
-    const res = await request(app).post(`/api/helpers/${helper._id}/connect`).set('Authorization', `Bearer ${tokenFor(seeker)}`);
-    expect(res.body.data.whatsappUrl).toBeNull();
-    expect(res.body.data.isSample).toBe(true);
-    expect(res.body.data.phone).toBeNull();
+    expect((await search('q=SampleListing')).body.data.pagination.total).toBe(0);
+    expect((await request(app).get('/api/helpers/search?q=SampleListing')).body.data.items).toEqual([]);
+    expect((await request(app).get('/api/helpers/' + helper._id)).status).toBe(404);
+    const res = await request(app).post('/api/helpers/' + helper._id + '/connect').set('Authorization', 'Bearer ' + tokenFor(seeker));
+    expect(res.status).toBe(404);
+    expect(await Connection.countDocuments({ helperId: helper._id })).toBe(0);
+  });
+
+  it('checks campus coverage on application, moderation, edits, pausing, search and booking', async () => {
+    const owner = await makeUser({ role: 'PROVIDER' });
+    const admin = await makeUser({ role: 'ADMIN' });
+    const seeker = await makeUser();
+    const bad = await registerViaApi(owner, helperBody({ servesBitMesra: true }));
+    expect(bad.body.error.code).toBe('CAMPUS_LOCATION_REQUIRED');
+    const serviceLocation = { coordinates: [85.43, 23.41], state: 'Jharkhand', city: 'Ranchi', pincode: '835215' };
+    const { helper: other } = await makeHelper({ displayName: 'Mesra in name only', serviceLocation });
+    const res = await registerViaApi(owner, helperBody({ servesBitMesra: true, serviceLocation }));
+    const { _id, updatedAt } = res.body.data.helper;
+    const campus = async q => (await request(app).get('/api/helpers/search').query({ q })).body.data;
+    const verify = stamp => request(app).patch('/api/admin/helpers/' + _id).set('Authorization', 'Bearer ' + tokenFor(admin))
+      .send({ verificationStatus: 'VERIFIED', campusReviewedAt: stamp });
+    expect((await campus('BIT Mesra')).items).toEqual([]);
+    expect((await verify()).body.error.code).toBe('REVIEW_CAMPUS_COVERAGE');
+    expect((await verify(updatedAt)).status).toBe(200);
+    for (const q of ['BIT Mesra', 'मेसरा में नल', '835215', 'Mesra plumber']) {
+      const found = await campus(q);
+      expect(found.campus).toBe('BIT_MESRA');
+      expect(found.items.map(row => row._id)).toEqual([_id]);
+    }
+    const appointment = await request(app).post('/api/bookings').set('Authorization', 'Bearer ' + tokenFor(seeker)).send({
+      helperId: String(other._id), category: 'PLUMBER_ELECTRICIAN', serviceTitle: 'Tap repair',
+      timeSlot: '09:00 AM - 11:00 AM', scheduledDate: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
+      serviceAddress: { address: 'BIT Mesra campus gate', city: 'Ranchi', state: 'Jharkhand' },
+      idempotencyKey: 'test-mesra-' + crypto.randomUUID(),
+    });
+    expect(appointment.body.error.code).toBe('CAMPUS_COVERAGE_REQUIRED');
+    const edit = body => request(app).patch('/api/helpers/me').set('Authorization', 'Bearer ' + tokenFor(owner)).send(body);
+    expect((await edit({ isAvailable: false })).status).toBe(200);
+    expect((await campus('BIT Mesra')).items).toEqual([]);
+    const changed = await edit({ radiusKm: 12, isAvailable: true });
+    expect(changed.body.data.helper.verificationStatus).toBe('PENDING');
+    expect((await verify(updatedAt)).status).toBe(409);
+    expect((await campus('BIT Mesra')).items).toEqual([]);
   });
 
   it('blocks self-connect, PENDING and hidden helpers', async () => {

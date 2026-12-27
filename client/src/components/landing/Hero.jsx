@@ -28,9 +28,12 @@ export default function Hero() {
               <Link to="/local"><Wrench aria-hidden="true" />{t('home.findHelp')}</Link>
             </Button>
           </div>
-          <Link to="/map" className="mt-6 inline-flex items-center gap-1.5 rounded text-sm font-semibold text-primary underline-offset-4 hover:underline">
+          <div className="mt-5 flex flex-wrap gap-x-5 gap-y-2">
+          <Link to="/report?scope=GENERAL" className="text-link text-sm">{t('general.cta')} <ArrowUpRight aria-hidden="true" size={16} /></Link>
+          <Link to="/map" className="inline-flex items-center gap-1.5 rounded text-sm font-semibold text-primary underline-offset-4 hover:underline">
             {t('home.viewMap')} <ArrowUpRight aria-hidden="true" size={16} />
           </Link>
+          </div>
         </div>
       </div>
       <img src="/neighbourhood.webp" width="1536" height="1024" alt="" className="welcome-art" fetchpriority="high" />

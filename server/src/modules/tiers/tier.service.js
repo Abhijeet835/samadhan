@@ -17,6 +17,7 @@ import { notifyUsers } from '../notifications/notification.service.js';
  */
 export async function checkTiers(issueId) {
   const doc = await Issue.findById(issueId).lean();
+  if (doc?.isSample) return { claimedTiers: [], explosionClaimed: false, done: Promise.resolve() };
   if (doc && doc.issueType !== 'POOL_FUNDS' && !doc.fundPaise) return recheckSupportTarget(doc);
   // Legacy funded records retain their historical escalation rules.
   const thresholds = await getEffectiveTierThresholds();
