@@ -32,7 +32,7 @@ const SALT_ROUNDS = 10;
  * @returns {Promise<Object>} Created user and tokens
  */
 export async function registerUser(userData) {
-  if (isPreviewAccount(userData)) throw new ApiError('Use a real email address.', 400, 'RESERVED_EMAIL');
+  if (isPreviewAccount(userData) || userData.email.endsWith('@try.samadhan.invalid')) throw new ApiError('Use a real email address.', 400, 'RESERVED_EMAIL');
   // Check if user already exists
   const existingUser = await User.findOne({ email: userData.email });
   if (existingUser) {

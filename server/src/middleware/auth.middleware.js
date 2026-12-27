@@ -45,11 +45,17 @@ export async function authenticate(req, res, next) {
       return res.status(401).json(apiError('INVALID_TOKEN', 'Please sign in again'));
     }
 
+    // Practice accounts can manage their own test appointments but cannot
+    // contact members, publish reports or interact with the public community.
+    if (user.isPractice && !practiceAction(req)) {
+      return res.status(403).json(apiError('PRACTICE_ONLY', 'Use a personal account for this action.'));
+    }
+
     // Attach user to request object
     req.user = {
       userId: user._id.toString(),
       email: user.email,
-      role: normalizeRole(user.role),
+      role: normalizeRole(user.role), isPractice: user.isPractice === true,
       name: user.name,
     };
 
@@ -84,7 +90,7 @@ export async function optionalAuth(req, res, next) {
         req.user = {
           userId: user._id.toString(),
           email: user.email,
-          role: normalizeRole(user.role),
+          role: normalizeRole(user.role), isPractice: user.isPractice === true,
           name: user.name,
         };
       }
@@ -97,4 +103,16 @@ export async function optionalAuth(req, res, next) {
     console.error('[auth] Optional authentication error:', error);
     next();
   }
+}
+
+function practiceAction(req) {
+  if (['GET', 'HEAD'].includes(req.method)) return true;
+  const path = req.baseUrl + req.path;
+  if (req.baseUrl === '/api/bookings' || req.baseUrl === '/api/notifications') return true;
+  if (req.method === 'POST') {
+    return ['/api/assistant/chat', '/api/issues/assist', '/api/auth/change-password'].includes(path)
+      || /^\/api\/helpers\/[a-f0-9]{24}\/review$/i.test(path);
+  }
+  return req.method === 'PATCH' && path === '/api/helpers/me' &&
+    Object.keys(req.body ?? {}).every(key => ['isAvailable', 'schedule', 'basePricePaise'].includes(key));
 }

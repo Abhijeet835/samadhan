@@ -169,7 +169,7 @@ export default function HelperProfilePage() {
                 </span>
               </p>
               <div className="mt-2 flex flex-wrap items-center gap-2">
-                {helper.servesBitMesra && <span className="chip">{t('campus.serves')}</span>}
+                {helper.isPractice ? <span className="chip">{t('practice.title')}</span> : helper.servesBitMesra && <span className="chip">{t('campus.serves')}</span>}
                 {helper.categories.map((c) => (
                   <span key={c} className="rounded-full bg-teal-50 px-2.5 py-0.5 text-[11px] font-semibold text-teal-800">
                     {t(`local.categories.${normalizeLocalCat(c)}`)}
@@ -193,7 +193,7 @@ export default function HelperProfilePage() {
           </div>
 
           <div className="mt-5 border-t border-teal-50 pt-4">
-            {helper.isSample ? <p className="inline-notice">{t('local.sampleWarning')}</p> : viewer.isOwner ? (
+            {helper.isSample && !helper.isPractice ? <p className="inline-notice">{t('local.sampleWarning')}</p> : viewer.isOwner ? (
               <Link to="/local/dashboard"><Button variant="outline" className="border-teal-200 text-teal-800">{t('local.ownProfile')}</Button></Link>
             ) : (
               <div className="space-y-4">
@@ -207,7 +207,7 @@ export default function HelperProfilePage() {
                     {helper.isAvailable ? t('bookings.bookService') : t('local.unavailable')}
                   </Button>
 
-                  {!contact && (
+                  {!contact && !helper.isPractice && (
                     <Button variant="outline" onClick={connect} disabled={connecting || !helper.isAvailable} className="gap-2 border-teal-200 text-teal-800">
                       {connecting ? <Loader2 className="h-4 w-4 animate-spin" /> : !isAuthenticated ? <LogIn className="h-4 w-4" aria-hidden="true" /> : <Phone className="h-4 w-4" aria-hidden="true" />}
                       {!isAuthenticated ? t('local.loginToConnect') : viewer.hasConnected ? t('local.showContact') : t('local.connect')}
@@ -306,7 +306,7 @@ export default function HelperProfilePage() {
               <p className="mt-2 text-sm text-slate-500">{t('local.connectFirst')}</p>
             )}
 
-            {isAuthenticated && !viewer.hasFlagged && (
+            {isAuthenticated && !helper.isPractice && !viewer.hasFlagged && (
               <button type="button" onClick={() => setFlagOpen(true)} className="mt-4 inline-flex items-center gap-1 text-xs text-slate-400 hover:text-red-600">
                 <Flag className="h-3 w-3" aria-hidden="true" />
                 {t('local.flagHelper')}

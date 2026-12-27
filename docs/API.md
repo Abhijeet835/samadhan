@@ -71,6 +71,8 @@ The owner can request escalation before reaching the support target. A moderator
 
 ## Local services
 
+Accounts provisioned for private booking tests have a server-controlled `isPractice` flag. Login uses the same `/auth/login` route and access checks as a regular account. Their `/helpers/search` and assistant results contain only the private test listings. Test members can exercise scheduling, acceptance, cancellation, confirmation and reviews with one another. Test listings never appear in public search. No contact details or real-world requests are involved. Other public actions by these accounts return 403 `PRACTICE_ONLY`.
+
 | Method and path | Behavior |
 | --- | --- |
 | GET `/helpers/meta`, GET `/helpers/search`, GET `/helpers/:helperId` | Public directory, filters and verified profiles. Search supports text, category, geographic and sorting options. Sample listings are excluded. A Mesra query requires confirmed campus coverage. Providers opt in with `servesBitMesra` and admin approval requires `campusReviewedAt` equal to the reviewed record’s `updatedAt`. |

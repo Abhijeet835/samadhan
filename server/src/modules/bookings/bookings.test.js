@@ -1,3 +1,4 @@
+import { practiceCredentials, provisionPractice } from '../../seed/practice.js';
 import { isPreviewAccount } from '../users/sample.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
@@ -127,6 +128,56 @@ const book = (user, body) => request(app).post('/api/bookings').set(auth(user)).
 const change = (user, id, status) => request(app).post(`/api/bookings/${id}/transition`).set(auth(user)).send({ status });
 const schedule = (user, helper) => request(app).get('/api/bookings/availability')
   .query({ helperId: String(helper._id) }).set(auth(user));
+
+describe('Private booking tests', () => {
+  it('keeps practice accounts, service searches, reviews and bookings separate', async () => {
+    const accounts = practiceCredentials();
+    expect(await provisionPractice(accounts)).toBe(4);
+    expect(await provisionPractice(accounts)).toBe(0);
+    const login = async ({ email, password }) => {
+      const { body: { data } } = await request(app).post('/api/auth/login').send({ email, password }).expect(200);
+      expect(data.user.isPractice).toBe(true);
+      expect(data.user.phone).toBeUndefined();
+      return data.user;
+    };
+    const [a, b, rides, repairs] = await Promise.all(accounts.map(login));
+    const real = await makeFundedUser();
+    const normal = await makeProviderListing();
+    const directory = user => request(app).get('/api/helpers/search').set(auth(user));
+    await request(app).post('/api/auth/register').send({
+      email: 'member@try.samadhan.invalid', phone: randPhone(), password: 'Password@123', name: 'Cannot claim a test profile',
+    }).expect(400);
+    const results = await directory(a).expect(200);
+    expect(results.body.data.items).toHaveLength(2);
+    const repair = results.body.data.items.find(x => x.displayName === 'Test Repairs');
+    expect(repair.isSample).toBe(true);
+    expect((await directory(real)).body.data.items.every(x => !x.isPractice)).toBe(true);
+    expect((await request(app).get('/api/helpers/search?isPractice=true')).body.data.items.every(x => !x.isPractice)).toBe(true);
+    const path = '/api/helpers/' + repair._id;
+    await request(app).get(path).expect(404);
+    await request(app).get(path).set(auth(real)).expect(404);
+    await request(app).get(path).set(auth(a)).expect(200);
+    await request(app).post('/api/issues').set(auth(b)).send({}).expect(403);
+    await request(app).post('/api/helpers').set(auth(b)).send({}).expect(403);
+    await request(app).post(path + '/connect').set(auth(a)).expect(403);
+    await request(app).patch('/api/helpers/me').set(auth(repairs)).send({ isAvailable: true }).expect(200);
+    await book(a, appointment(normal.helper)).expect(409);
+    const visit = () => appointment(repair, { serviceAddress: { address: 'Test Gate A', city: 'Ranchi', state: 'Jharkhand' } });
+    await book(real, visit()).expect(409);
+    const booking = (await book(a, visit()).expect(201)).body.data.booking;
+    await book(b, visit()).expect(409);
+    await change(rides, booking._id, 'ACCEPTED').expect(403);
+    await change(repairs, booking._id, 'ACCEPTED').expect(200);
+    const detail = '/api/bookings/' + booking._id;
+    for (const actor of [repairs, a]) expect((await request(app).get(detail).set(auth(actor))).body.data.booking.contactPhone).toBeUndefined();
+    await Booking.updateOne({ _id: booking._id }, { $set: { startsAt: new Date(Date.now() - 2000) } });
+    await change(repairs, booking._id, 'IN_PROGRESS').expect(200);
+    await change(repairs, booking._id, 'AWAITING_CONFIRMATION').expect(200);
+    await change(a, booking._id, 'COMPLETED').expect(200);
+    await request(app).post(path + '/review').set(auth(a)).send({ rating: 4, comment: 'Practice appointment' }).expect(201);
+    expect((await directory(real)).body.data.items.some(x => x._id === repair._id)).toBe(false);
+  }, 35000);
+});
 
 describe('Direct appointments', () => {
   it('uses Indian time, including local midnight and the start of each slot', () => {

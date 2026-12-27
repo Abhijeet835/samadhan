@@ -37,7 +37,9 @@ async function getBookableProvider(helperId, consumerId, session = null) {
   if (String(helper.userId) === String(consumerId)) {
     throw new ApiError('You cannot book your own listing.', 409, 'CANNOT_BOOK_SELF');
   }
-  if (!helper.isAvailable || helper.isSample !== false) {
+  const customer = await User.findOne({ _id: consumerId, isActive: true }).select('isPractice').session(session).lean();
+  const practice = customer?.isPractice === true;
+  if (!customer || !helper.isAvailable || helper.isSample !== practice || Boolean(helper.isPractice) !== practice) {
     throw new ApiError('This provider is unavailable.', 409, 'HELPER_UNAVAILABLE');
   }
   const disabled = await getSetting('disabledHelperCategories');

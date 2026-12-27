@@ -24,7 +24,9 @@ const connectRateLimiter = rateLimit({ windowMs: 60_000, max: 20 });
 
 // Static routes BEFORE /:helperId so the param never swallows them.
 router.get('/meta', helperController.meta);
-router.get('/search', searchRateLimiter, validate(searchQuerySchema, 'query'), helperController.search);
+router.get('/search', searchRateLimiter,
+  (req, res, next) => req.get('Authorization') ? authenticate(req, res, next) : next(),
+  validate(searchQuerySchema, 'query'), helperController.search);
 router.post('/', authenticate, validate(registerHelperSchema), helperController.register);
 router.get('/me/dashboard', authenticate, validate(paginationQuerySchema, 'query'), helperController.dashboard);
 router.patch('/me', authenticate, validate(updateHelperSchema), helperController.updateMe);

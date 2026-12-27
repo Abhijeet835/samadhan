@@ -64,7 +64,7 @@ export async function getDashboard(days = 30) {
   };
 
   const [users, helpers, issues, bookings, flags, dispatch, social, reports, requests, services] = await Promise.all([
-    User.aggregate([{ $match: { email: { $not: SAMPLE_DOMAIN } } }, { $group: {
+    User.aggregate([{ $match: { email: { $not: SAMPLE_DOMAIN }, isPractice: { $ne: true } } }, { $group: {
       _id: '$role', n: { $sum: 1 }, recent: countIf({ $gte: ['$createdAt', since] }),
       active: countIf('$isActive'),
     } }]),

@@ -11,7 +11,8 @@ export async function meta(_req, res, next) {
 
 export async function search(req, res, next) {
   try {
-    return sendSuccess(res, await helperService.searchHelpers(req.validated.query));
+    res.set('Cache-Control', 'private, no-store').vary('Authorization');
+    return sendSuccess(res, await helperService.searchHelpers(req.validated.query, req.user));
   } catch (error) {
     return next(error);
   }
@@ -53,6 +54,7 @@ export async function mineConnected(req, res, next) {
 
 export async function detail(req, res, next) {
   try {
+    res.set('Cache-Control', 'private, no-store').vary('Authorization');
     return sendSuccess(res, await helperService.getHelperById(req.params.helperId, req.user?.userId, req.validated.query));
   } catch (error) {
     return next(error);

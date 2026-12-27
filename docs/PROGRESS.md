@@ -783,3 +783,23 @@ Local verification passed with 180 server tests, 29 client tests, six browser jo
 4. Switch to Hindi and check the general complaint form, the assistant and campus resources.
 
 Local verification passed with 213 server tests, 29 client tests, ten browser journeys and 14 deployment smoke checks. The client build, translation audit, accessibility lint, service worker check and isolated API startup passed. The browser checks use isolated recipients. No live email or social channel is needed to run them.
+
+## Phase 12 · Private booking test accounts
+
+**Completed 2026-12-27** in the local workspace.
+
+### Backend
+- [x] Added transactional provisioning for two test providers and two consumers. Isolated their listings, bookings and reviews from public services. Restricted test writes and reserved the test email domain.
+
+### Frontend
+- [x] Added English and Hindi test notices, role-specific landing pages, and test booking views without phone numbers.
+
+### Documentation
+- [x] Updated [API routes](API.md) for the private accounts. Credentials stay outside Git.
+
+### Manual test checklist
+1. Sign in as Test Consumer A, choose Test Rides, select a free slot and submit with “Test Gate A”.
+2. In a private window sign in as Test Rides and accept. Check the consumer sees Accepted and can cancel the booking.
+3. Sign out and search for Mesra. Neither test listing should appear.
+
+Local verification passed with 214 server tests, 29 client tests, ten browser journeys, both startup checks and 14 smoke checks. The build, translation audit, accessibility lint, service worker check and secret scan passed.

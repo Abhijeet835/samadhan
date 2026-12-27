@@ -78,7 +78,7 @@ async function directory(reply, viewer) {
   const { area, category } = reply.context;
   if (!area) return { ...reply, kind: 'ASK_AREA' };
   const filters = { ...areaFilters(area), ...(category && { category }) };
-  const { items, pagination } = await searchHelpers({ ...filters, limit: 3 });
+  const { items, pagination } = await searchHelpers({ ...filters, limit: 3 }, viewer);
   const providers = await Promise.all(items.map(async helper => {
     const card = {
       id: String(helper._id), name: helper.displayName, amountPaise: helper.basePricePaise,

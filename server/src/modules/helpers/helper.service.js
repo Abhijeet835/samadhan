@@ -248,7 +248,7 @@ export function buildProviderTextFilter({ state, city, q }, disabled = []) {
  * dual radius check) AND nationwide directory browsing (state/city/category/q
  * without GPS). Only reviewed providers accepting requests can appear.
  */
-export async function searchHelpers({ category, lat, lng, state, city, q, radiusKm = 5, sort, page = 1, limit = 12 }) {
+export async function searchHelpers({ category, lat, lng, state, city, q, radiusKm = 5, sort, page = 1, limit = 12 }, viewer) {
   const disabled = await getSetting('disabledHelperCategories');
   if (category && disabled.includes(category)) {
     return { items: [], pagination: { page, limit, total: 0, totalPages: 1 } };
@@ -256,7 +256,7 @@ export async function searchHelpers({ category, lat, lng, state, city, q, radius
   const hasGeo = Number.isFinite(lat) && Number.isFinite(lng);
   const textMatch = buildProviderTextFilter({ state, city, q }, disabled);
   const baseQuery = {
-    isSample: false,
+    ...listingScope(viewer),
     isAvailable: true,
     verificationStatus: 'VERIFIED',
     isHidden: false,
@@ -331,14 +331,20 @@ function publicServiceLocation(loc) {
   return { ...rest, coordinates: (loc.coordinates ?? []).map((n) => Number(Number(n).toFixed(3))) };
 }
 
+// Only an authenticated server-side user record can opt into the test directory.
+function listingScope(viewer) {
+  return viewer?.isPractice ? { isSample: true, isPractice: true } : { isSample: false, isPractice: { $ne: true } };
+}
+
 export async function getHelperById(helperId, viewerUserId, { page = 1, limit = 10 } = {}) {
   const helper = await Helper.findById(helperId).lean();
   if (!helper) throw new ApiError('Helper not found.', 404, 'HELPER_NOT_FOUND');
 
-  const viewer = viewerUserId ? await User.findById(viewerUserId).select('role').lean() : null;
+  const viewer = viewerUserId ? await User.findById(viewerUserId).select('role isPractice').lean() : null;
   const isOwner = viewerUserId && String(helper.userId) === String(viewerUserId);
   const isAdmin = viewer?.role === 'ADMIN';
-  if (!isOwner && !isAdmin && (helper.isSample !== false || helper.verificationStatus !== 'VERIFIED' || helper.isHidden ||
+  if (!isOwner && !isAdmin && (helper.isSample !== Boolean(viewer?.isPractice) ||
+      Boolean(helper.isPractice) !== Boolean(viewer?.isPractice) || helper.verificationStatus !== 'VERIFIED' || helper.isHidden ||
       !await User.exists({ _id: helper.userId, isActive: true }))) {
     throw new ApiError('Helper not found.', 404, 'HELPER_NOT_FOUND');
   }
@@ -466,10 +472,11 @@ export async function connectHelper({ seekerId, helperId }) {
 export async function upsertReview({ seekerId, helperId, rating, comment }) {
   assertNoContactInfo({ comment });
   const result = await mongoose.connection.transaction(async (session) => {
+    const member = await User.findById(seekerId).select('isPractice').session(session).lean();
     // Serialize rating changes for this provider across API instances. The
     // helper update and the review commit together, even on concurrent edits.
     const helper = await Helper.findOneAndUpdate(
-      { _id: helperId, isSample: false, verificationStatus: 'VERIFIED', isHidden: false },
+      { _id: helperId, ...listingScope(member), verificationStatus: 'VERIFIED', isHidden: false },
       { $inc: { __v: 1 } }, { session },
     );
     if (!helper) throw new ApiError('Helper not found.', 404, 'HELPER_NOT_FOUND');

@@ -132,8 +132,8 @@ export default function HelperDashboardPage() {
       >
         {status === 'VERIFIED' ? <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" /> : status === 'PENDING' ? <Clock className="mt-0.5 h-5 w-5 shrink-0" /> : <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />}
         <div>
-          <p className="font-bold">{t(`local.verification.${status}`)}</p>
-          <p className="text-sm opacity-90">{t(`local.verificationHint.${status}`)}</p>
+          <p className="font-bold">{helper.isPractice ? helper.displayName : t(`local.verification.${status}`)}</p>
+          <p className="text-sm opacity-90">{helper.isPractice ? t('practice.provider') : t(`local.verificationHint.${status}`)}</p>
           {status === 'REJECTED' && helper.rejectionReason && <p className="mt-1 text-sm font-medium">{helper.rejectionReason}</p>}
         </div>
       </div>
@@ -219,7 +219,7 @@ export default function HelperDashboardPage() {
         <WorkingHours helper={helper} slots={slots} onChange={fresh => setData(prev => ({ ...prev, helper: fresh }))} />
       )}
 
-      {tab === 'profile' && <ProviderForm helper={helper} onSaved={fresh => setData(prev => ({ ...prev, helper: fresh }))} />}
+      {tab === 'profile' && !helper.isPractice && <ProviderForm helper={helper} onSaved={fresh => setData(prev => ({ ...prev, helper: fresh }))} />}
 
       {tab === 'contacts' && (
         <Card className="mt-5">

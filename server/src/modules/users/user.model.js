@@ -25,7 +25,7 @@ const userSchema = new mongoose.Schema(
     },
     phone: {
       type: String,
-      required: [true, 'Phone number is required'],
+      required() { return !this.isPractice; },
       match: [/^[6-9]\d{9}$/, 'Please provide a valid Indian mobile number'],
     },
     role: {
@@ -63,6 +63,7 @@ const userSchema = new mongoose.Schema(
     },
     // New registrations and explicit phone changes participate in the unique
     // index. Legacy sample records can contain duplicate placeholder numbers.
+    isPractice: { type: Boolean, immutable: true },
     phoneClaimed: { type: Boolean, select: false },
     sessionVersion: { type: Number, default: 0 },
     emailUpdates: { type: Boolean, default: false },
@@ -94,7 +95,7 @@ userSchema.index({ role: 1 });
 userSchema.index({ phone: 1 }, { unique: true, partialFilterExpression: { phoneClaimed: true } });
 userSchema.index({ phone: 1, _id: 1 });
 userSchema.pre('validate', function () {
-  if (this.isNew || this.isModified('phone')) this.phoneClaimed = true;
+  if (this.isNew || this.isModified('phone')) this.phoneClaimed = Boolean(this.phone);
 });
 
 // Virtual for full location display

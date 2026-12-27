@@ -82,7 +82,7 @@ export default function ReportPage() {
     };
   }, []);
   useEffect(() => {
-    if (draft || busy) return;
+    if (user.isPractice || draft || busy) return;
     setSaved(false);
     if (!form.title && !form.description) {
       clearDraft(user._id);
@@ -197,6 +197,14 @@ export default function ReportPage() {
       <label htmlFor={name} className="form-label">{t(label)}</label>
       <input id={name} value={form[name]} className="field-input"
         onChange={event => update({ [name]: event.target.value })} {...options} />
+    </div>
+  );
+
+  if (user.isPractice) return (
+    <div className="wrap max-w-xl py-10">
+      <h1 className="section-title">{t('practice.title')}</h1>
+      <p className="my-5">{t('errors.PRACTICE_ONLY')}</p>
+      <Button onClick={() => navigate('/local?q=Mesra')}>{t('home.findHelp')}</Button>
     </div>
   );
 

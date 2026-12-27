@@ -92,7 +92,7 @@ export default function LocalHomePage() {
         .catch(() => { if (!ctl.signal.aborted) setFailed(true); });
     }, query ? 250 : 0);
     return () => { clearTimeout(delay); ctl.abort(); };
-  }, [page, map, sort, category, state, query, location, radiusKm, retry]);
+  }, [page, map, sort, category, state, query, location, radiusKm, retry, user?._id]);
 
   const pages = result?.pagination.totalPages || 1;
   const count = result?.pagination.total ?? 0;

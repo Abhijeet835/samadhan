@@ -84,7 +84,7 @@ function BookingForm({ helper, initialCategory, onBooked, saving, setSaving }) {
           <p className="text-xs text-muted-foreground">{t('bookings.estimatedFee')}</p>
         </div>
       </div>
-      <p className="text-sm text-muted-foreground">{t('bookings.direct')}</p>
+      <p className="text-sm text-muted-foreground">{helper.isPractice ? t('practice.visit') : t('bookings.direct')}</p>
       <fieldset disabled={saving} className="space-y-4">
         {day && <div className="grid gap-3 sm:grid-cols-2">
           <label className="form-label">{t('bookings.serviceLabel')}
@@ -125,7 +125,7 @@ function BookingForm({ helper, initialCategory, onBooked, saving, setSaving }) {
             value={notes} onChange={e => setNotes(e.target.value)} />
         </label>
       </fieldset>
-      <p className="flex gap-2 text-xs leading-relaxed text-muted-foreground"><ShieldCheck size={16} className="shrink-0" />{t('bookings.private')}</p>
+      <p className="flex gap-2 text-xs leading-relaxed text-muted-foreground"><ShieldCheck size={16} className="shrink-0" />{helper.isPractice ? t('practice.address') : t('bookings.private')}</p>
       {warning && <p className="inline-notice" role="alert">{warning}</p>}
       <Button type="submit" disabled={!slot || !category || saving || loading || !!error || address.trim().length < 3} className="w-full">
         {saving ? <Loader2 className="animate-spin" /> : <CalendarCheck />}{t('bookings.confirmCta')}

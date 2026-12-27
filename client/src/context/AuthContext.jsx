@@ -86,7 +86,7 @@ export function AuthProvider({ children }) {
     } else if (authUser.role === 'PROVIDER') {
       navigate('/local/dashboard', { replace: true });
     } else {
-      navigate('/issues', { replace: true });
+      navigate(authUser.isPractice ? '/local?q=Mesra' : '/issues', { replace: true });
     }
   }
 

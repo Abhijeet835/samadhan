@@ -15,7 +15,7 @@ export default function HelperCard({ helper, category }) {
   const Icon = CATEGORY_ICONS[category || normalizeLocalCat(helper.categories[0])] || MapPin;
   const state = getStateLabel(helper.serviceLocation?.state, i18n.language);
   const place = [helper.serviceLocation?.city, state].filter(Boolean).join(', ');
-  const canBook = !helper.isSample && helper.isAvailable;
+  const canBook = (!helper.isSample || helper.isPractice) && helper.isAvailable;
   const path = '/local/helpers/' + helper._id;
 
   return (
@@ -40,7 +40,7 @@ export default function HelperCard({ helper, category }) {
         </div>
       </Link>
       <div className="mt-4 flex flex-wrap gap-1.5">
-        {helper.servesBitMesra && <span className="rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900">{t('campus.serves')}</span>}
+        {helper.isPractice ? <span className="chip">{t('practice.title')}</span> : helper.servesBitMesra && <span className="rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900">{t('campus.serves')}</span>}
         {helper.categories.map(key => (
           <span key={key} className="rounded-lg bg-secondary px-2.5 py-1 text-xs font-semibold text-primary">
             {t(`local.categories.${normalizeLocalCat(key)}`)}
@@ -67,7 +67,7 @@ export default function HelperCard({ helper, category }) {
         <Button asChild variant="outline" className="flex-1"><Link to={path}>{t('maps.viewProfile')}</Link></Button>
         <Button type="button" disabled={!canBook} onClick={() => setBookOpen(true)} className="flex-1">
           {canBook && <CalendarCheck aria-hidden="true" />}
-          {helper.isSample ? t('local.sample') : canBook ? t('bookings.bookNow') : t('local.unavailable')}
+          {helper.isSample && !helper.isPractice ? t('local.sample') : canBook ? t('bookings.bookNow') : t('local.unavailable')}
         </Button>
       </div>
       {bookOpen && <BookServiceDialog helper={helper} initialCategory={category} open onClose={() => setBookOpen(false)} />}

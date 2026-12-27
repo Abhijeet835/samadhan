@@ -9,7 +9,7 @@ const helperSchema = new mongoose.Schema(
     displayName: { type: String, required: true, trim: true, minlength: 2, maxlength: 80 },
     photoUrl: { type: String, default: '' },
     // NEVER returned in public projections — only owner dashboard/PATCH + admin.
-    phone: { type: String, required: true, match: /^[6-9]\d{9}$/ },
+    phone: { type: String, required() { return !this.isPractice; }, match: /^[6-9]\d{9}$/ },
     categories: {
       type: [String],
       enum: LOCAL_CATEGORIES,
@@ -53,6 +53,7 @@ const helperSchema = new mongoose.Schema(
     flagCount: { type: Number, default: 0, min: 0 }, // non-dismissed flags
     isHidden: { type: Boolean, default: false },
     servesBitMesra: { type: Boolean, default: false },
+    isPractice: { type: Boolean, immutable: true },
     isSample: { type: Boolean, default: false },
   },
   { timestamps: true },
