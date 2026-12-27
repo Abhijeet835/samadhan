@@ -14,10 +14,12 @@ const sw = fs.readFileSync(swPath, 'utf8');
 const failures = [];
 
 // precache manifest must not contain /api URLs
-const precache = [...sw.matchAll(/"url":"([^"]+)"/g)].map((m) => m[1]);
-if (precache.some((u) => u.includes('/api/'))) failures.push('precache contains an /api URL');
-if (!/navigateFallbackDenylist|denylist/i.test(sw) && !sw.includes('/api/')) {
-  // denylist may be compiled; check for the api regex source presence
+const manifest = sw.match(/precacheAndRoute\(\s*\[([\s\S]*?)\]\s*[,)]/)?.[1] || '';
+const precache = [...manifest.matchAll(/(?:\burl|["']url["'])\s*:\s*["']([^"']+)["']/g)].map(m => m[1]);
+if (!precache.some(url => /(^|\/)index\.html$/.test(url))) failures.push('missing index.html or unreadable manifest');
+if (!precache.some(url => /\.js$/.test(url))) failures.push('no JS entry in precache');
+if (precache.some(url => /^\/?(?:api|i)(?:\/|$)/.test(new URL(url, 'https://local.test').pathname))) {
+  failures.push('precache contains an API or share URL');
 }
 if (!sw.includes('\\/api\\/') && !sw.includes('/api/') ) failures.push('SW missing /api navigation denylist');
 if (!sw.includes('\\/i\\/') && !sw.includes('/i/')) failures.push('SW missing /i navigation denylist');

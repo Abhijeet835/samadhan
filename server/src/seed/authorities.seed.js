@@ -1,13 +1,12 @@
 // SAMPLE DATA — replace with verified official contacts before any real use.
 // No real officials' emails or individual officer names are included.
-import mongoose from 'mongoose';
+
 
 import { connectDB, disconnectDB } from '../config/db.js';
 import Authority from '../modules/authorities/authority.model.js';
 import { normaliseCity } from '../modules/authorities/authority.service.js';
 import { guardDemoSeed } from './seedGuard.util.js';
 
-guardDemoSeed();
 
 const SAMPLE_AUTHORITIES = [
   {
@@ -73,8 +72,8 @@ const SAMPLE_AUTHORITIES = [
   },
 ];
 
-async function seed() {
-  await connectDB();
+export async function seedAuthorities() {
+  guardDemoSeed();
   for (const sample of SAMPLE_AUTHORITIES) {
     const cityKeys = sample.cityKeys.map(normaliseCity);
     await Authority.updateOne(
@@ -84,11 +83,14 @@ async function seed() {
     );
   }
   console.log(`[seed] ${SAMPLE_AUTHORITIES.length} sample authorities ensured (idempotent).`);
-  await disconnectDB();
 }
 
-seed().catch(async (error) => {
-  console.error('[seed] Failed:', error.message);
-  await mongoose.disconnect().catch(() => {});
-  process.exit(1);
-});
+if (import.meta.main) {
+  guardDemoSeed();
+  try {
+    await connectDB();
+    await seedAuthorities();
+  } finally {
+    await disconnectDB();
+  }
+}

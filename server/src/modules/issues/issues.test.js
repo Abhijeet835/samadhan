@@ -9,6 +9,7 @@ import Settings from '../wallet/settings.model.js';
 import Wallet from '../wallet/wallet.model.js';
 import WalletTxn from '../wallet/walletTxn.model.js';
 import { ensureDefaultSettings, ensureWallet } from '../wallet/wallet.service.js';
+import ImageUpload from '../uploads/uploads.model.js';
 import Issue from './issue.model.js';
 import IssueSupport from './issueSupport.model.js';
 import IssueUpdate from './issueUpdate.model.js';
@@ -67,8 +68,8 @@ afterAll(async () => {
   await replSet?.stop();
 });
 
-describe('POST /api/issues — atomic paid report', () => {
-  it('debits the fee from settings, creates issue + reporter support + timeline + ledger row', async () => {
+describe('POST /api/issues — atomic free report', () => {
+  it('creates issue + reporter vote + timeline without a wallet transaction', async () => {
     const user = await makeFundedCitizen();
     const res = await request(app)
       .post('/api/issues')
@@ -77,23 +78,23 @@ describe('POST /api/issues — atomic paid report', () => {
 
     expect(res.status).toBe(201);
     const issueId = res.body.data.issue._id;
-    expect(res.body.data.issue).toMatchObject({ status: 'ACTIVE', tier: 0, fundPaise: 500, supporterCount: 1 });
+    expect(res.body.data.issue).toMatchObject({ status: 'ACTIVE', tier: 0, fundPaise: 0, supporterCount: 1 });
 
     const wallet = await Wallet.findOne({ userId: user._id });
-    expect(wallet.balancePaise).toBe(14500); // 15000 - 500 (fee from settings)
+    expect(wallet.balancePaise).toBe(15000);
 
     const txn = await WalletTxn.findOne({ issueId, type: 'REPORT_FEE' });
-    expect(txn.amountPaise).toBe(-500);
+    expect(txn).toBeNull();
 
     const support = await IssueSupport.findOne({ issueId, userId: user._id });
-    expect(support).toMatchObject({ amountPaise: 500, isReporter: true });
+    expect(support).toMatchObject({ amountPaise: 0, isReporter: true });
 
     const updates = await IssueUpdate.find({ issueId });
     expect(updates).toHaveLength(1);
     expect(updates[0]).toMatchObject({ fromStatus: null, toStatus: 'ACTIVE' });
   });
 
-  it('reads the report fee from the settings collection, not hardcoded', async () => {
+  it('ignores stale fee settings on an upgraded database', async () => {
     await Settings.updateOne({ key: 'reportFeePaise' }, { $set: { value: 700 } });
     const user = await makeFundedCitizen();
     const res = await request(app)
@@ -101,14 +102,14 @@ describe('POST /api/issues — atomic paid report', () => {
       .set('Authorization', `Bearer ${tokenFor(user)}`)
       .send(issueBody());
     expect(res.status).toBe(201);
-    expect(res.body.data.issue.fundPaise).toBe(700);
+    expect(res.body.data.issue.fundPaise).toBe(0);
 
     const wallet = await Wallet.findOne({ userId: user._id });
-    expect(wallet.balancePaise).toBe(14300);
+    expect(wallet.balancePaise).toBe(15000);
     await Settings.updateOne({ key: 'reportFeePaise' }, { $set: { value: 500 } });
   });
 
-  it('fails with 409 INSUFFICIENT_BALANCE and creates nothing', async () => {
+  it('works with a low historical balance', async () => {
     const user = await makeUser();
     await ensureWallet(user._id);
     await Wallet.updateOne({ userId: user._id }, { $set: { balancePaise: 400 } });
@@ -119,9 +120,8 @@ describe('POST /api/issues — atomic paid report', () => {
       .set('Authorization', `Bearer ${tokenFor(user)}`)
       .send(issueBody());
 
-    expect(res.status).toBe(409);
-    expect(res.body.error.code).toBe('INSUFFICIENT_BALANCE');
-    expect(await Issue.countDocuments()).toBe(before);
+    expect(res.status).toBe(201);
+    expect(await Issue.countDocuments()).toBe(before + 1);
     expect(await Wallet.findOne({ userId: user._id })).toMatchObject({ balancePaise: 400 });
   });
 
@@ -136,9 +136,13 @@ describe('POST /api/issues — atomic paid report', () => {
     expect(first.status).toBe(201);
     expect(second.status).toBe(200);
     expect(second.body.data.issue._id).toBe(first.body.data.issue._id);
-    expect(await Wallet.findOne({ userId: user._id })).toMatchObject({ balancePaise: 14500 });
+    expect(await Wallet.findOne({ userId: user._id })).toMatchObject({ balancePaise: 15000 });
     expect(await Issue.countDocuments({ title: body.title, reporterId: user._id })).toBe(1);
-    expect(await WalletTxn.countDocuments({ type: 'REPORT_FEE', issueId: first.body.data.issue._id })).toBe(1);
+    expect(await WalletTxn.countDocuments({ type: 'REPORT_FEE', issueId: first.body.data.issue._id })).toBe(0);
+    const changed = await request(app).post('/api/issues').set('Authorization', `Bearer ${token}`).send({ ...body, title: 'A different issue' });
+    expect(changed.body.error.code).toBe('IDEMPOTENCY_KEY_CONFLICT');
+    const other = await request(app).post('/api/issues').set('Authorization', `Bearer ${tokenFor(await makeUser())}`).send(body);
+    expect(other.body.error.code).toBe('IDEMPOTENCY_KEY_CONFLICT');
   });
 
   it('rejects unauthenticated reports and invalid payloads', async () => {
@@ -163,7 +167,7 @@ describe('GET /api/issues — feed', () => {
       const res = await request(app).post('/api/issues').set('Authorization', `Bearer ${token}`).send(issueBody({ category }));
       created.push(res.body.data.issue._id);
     }
-    await transitionIssue(created[2], 'REJECTED', { userId: (await makeUser({ role: 'ADMIN' }))._id.toString(), role: 'ADMIN' }, 'spam');
+    await transitionIssue(created[2], 'REJECTED', { userId: (await makeUser({ role: 'ADMIN' }))._id.toString(), role: 'ADMIN' }, 'Spam report received');
 
     const all = await request(app).get('/api/issues?page=1&limit=10&sort=latest');
     expect(all.status).toBe(200);
@@ -186,7 +190,7 @@ describe('GET /api/issues — feed', () => {
   it('serves public metadata for the wizard', async () => {
     const res = await request(app).get('/api/issues/meta');
     expect(res.status).toBe(200);
-    expect(res.body.data.reportFeePaise).toBe(500);
+    expect(res.body.data.reportFeePaise).toBe(0);
     expect(res.body.data.categories).toContain('PUBLIC_FACILITIES');
   });
 });
@@ -243,7 +247,7 @@ describe('transitionIssue — lifecycle state machine', () => {
     const admin = { userId: (await makeUser({ role: 'ADMIN' }))._id.toString(), role: 'ADMIN' };
 
     await expect(transitionIssue(issueId, 'CLOSED', admin, '')).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
-    await transitionIssue(issueId, 'REJECTED', admin, 'spam');
+    await transitionIssue(issueId, 'REJECTED', admin, 'Spam report received');
     await expect(transitionIssue(issueId, 'ACTIVE', admin, '')).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
 
     const issue = await Issue.findById(issueId);
@@ -255,6 +259,10 @@ describe('transitionIssue — lifecycle state machine', () => {
     const token = tokenFor(reporter);
     const res = await request(app).post('/api/issues').set('Authorization', `Bearer ${token}`).send(issueBody());
     const issueId = res.body.data.issue._id;
+    // Model a pre-upgrade issue with a real outstanding ledger entry.
+    await Wallet.updateOne({ userId: reporter._id }, { $inc: { balancePaise: -500 } });
+    await Issue.updateOne({ _id: issueId }, { $set: { fundPaise: 500 } });
+    await IssueSupport.updateOne({ issueId }, { $set: { amountPaise: 500 } });
     expect(await Wallet.findOne({ userId: reporter._id })).toMatchObject({ balancePaise: 14500 });
 
     const admin = { userId: (await makeUser({ role: 'ADMIN' }))._id.toString(), role: 'ADMIN' };
@@ -382,5 +390,20 @@ describe('Bilingual EN/HI separation & shared Global access for Providers', () =
     expect(hiSearch.status).toBe(200);
     expect(hiSearch.body.data.issues).toHaveLength(1);
     expect(hiSearch.body.data.issues[0].title).toBe('बस स्टैंड के पास नाली जाम की समस्या');
+  });
+});
+
+describe('Report attachments', () => {
+  it('accepts only distinct images uploaded by the author', async () => {
+    const user = await makeUser();
+    const other = await makeUser();
+    const url = 'https://res.cloudinary.com/example/image/upload/asset.jpg';
+    const post = (author, photos) => request(app).post('/api/issues')
+      .set('Authorization', 'Bearer ' + tokenFor(author)).send(issueBody({ photos }));
+    expect((await post(user, [url])).body.error.code).toBe('IMAGE_NOT_OWNED');
+    await ImageUpload.create({ owner: user._id, url });
+    expect((await post(other, [url])).body.error.code).toBe('IMAGE_NOT_OWNED');
+    expect((await post(user, [url, url])).status).toBe(400);
+    expect((await post(user, [url])).status).toBe(201);
   });
 });

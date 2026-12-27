@@ -1,107 +1,42 @@
-# Deploying Samadhan (beginner guide)
+# Deploy Samadhan
 
-Samadhan is a **college prototype**: simulated money, not an official government
-portal. You can deploy it free-tier. **Confirm current free-tier limits on each
-provider's pricing page** — they change. Single-instance constraints: the connect
-lock and rate limiter are in-memory, so horizontal scaling would need a shared
-store (Redis).
+## Application services
 
-Architecture: **API on Render** (Express + MongoDB Atlas), **client on Vercel**
-(static React). The OG share page `/i/:id` is served by the **backend**, so
-`PUBLIC_SHARE_BASE_URL` = the Render URL, while "Open in Samadhan" links use
-`CLIENT_URL` = the Vercel URL.
+Use Node.js 26 and a MongoDB replica set or sharded cluster. The client is a static Vite build and the API runs Express. Both public origins must use HTTPS. The included Render blueprint is an API starting point. Set all private values through your hosting platform.
 
-## 1. MongoDB Atlas
-1. Create a free M0 cluster at mongodb.com/atlas.
-2. Database Access → add a DB user with a **strong password** (username/password auth).
-3. Network Access → allow your host. Render has no fixed egress IP on free tier,
-   so you may need `0.0.0.0/0` (allow from anywhere). **Trade-off:** this exposes
-   the cluster to the internet; mitigate with a strong password, TLS (default),
-   and least-privilege DB user (readWrite on the samadhan DB only). Restrict to
-   known IPs if your host offers them.
-4. Connect → Drivers → copy the connection string, set the database name to
-   `samadhan`: `mongodb+srv://USER:PASSWORD@cluster0.xxxxx.mongodb.net/samadhan?retryWrites=true&w=majority`.
-   Transactions (used by payments) require a replica set — Atlas M0 is a replica
-   set, so this works.
+1. Copy the variable names from [server/.env.example](../server/.env.example). Set `NODE_ENV=production`, `MONGO_URI`, a randomly generated `JWT_SECRET` of at least 32 characters, `CLIENT_URL` and `PUBLIC_SHARE_BASE_URL`. Use the web origin first in the comma-separated client allowlist. The share base is the API origin without `/api`. Set `TRUST_PROXY_HOPS` to the exact trusted proxy count, zero for direct connections. Keep all workers on the same database and secret.
+2. Use a fresh database for the first release. Before upgrading an existing database, back it up and rehearse startup on a copy. Check duplicate provider slots, user phones, old settings and unpaid historical bookings. Run `npm run verify:data` in `server` against the copy. Resolve any conflicting indexes or integrity errors separately. Startup does not drop old indexes or migrate money.
+3. In `server`, use `npm ci` and `npm start`. The API checks the topology, builds model indexes and initializes missing settings. Direct traffic to `GET /api/health/ready`. Use `GET /api/health` for liveness and restart failed processes. Disable sample seeds and demo mode for real use.
+4. Run `npm run seed:admin` once with an unused `ADMIN_EMAIL`, a ten-digit `ADMIN_PHONE` and a strong `ADMIN_PASSWORD` of at least 12 characters. Remove those variables from the runtime. Rerunning with the same active admin identity rotates the password and invalidates prior sessions.
+5. In `client`, set only `VITE_API_URL=https://your-api-host/api`, then run `npm ci` and `npm run build`. Serve `dist` with a history fallback to `index.html`. Keep all integration credentials on the server. Review the volume and terms of the configured map tile service before scaling.
+6. Run `node server/scripts/smoke.mjs <api-origin> <web-origin>` from the root. Inspect the admin dashboard, settings, categories and queues. Set real coverage and target values. Confirm mail and channel configuration in staging with controlled accounts before enabling real recipients.
 
-## 2. Cloudinary (optional photos)
-Create a free account → copy Cloud name, API Key, API Secret. Leave empty to run
-without uploads (the wizard treats photos as optional).
+## Integrations
 
-## 3. Render (API)
-1. Push this repo to GitHub. Render → New → Blueprint → select the repo
-   (`render.yaml` defines the service).
-2. Set the `sync:false` env vars in the dashboard:
+Keep the two messaging switches off while configuring services. Existing simulated entries remain previews. Changing a switch does not replay them.
 
-   | Variable | Required? | Notes |
-   | --- | --- | --- |
-   | MONGO_URI | required | Atlas string from step 1 |
-   | JWT_SECRET | required | auto-generated (≥32 chars) |
-   | CLIENT_URL | required | set after Vercel deploy (step 5) |
-   | PUBLIC_SHARE_BASE_URL | required | this Render URL, e.g. https://samadhan-api.onrender.com |
-   | ADMIN_EMAIL / ADMIN_PASSWORD | required | strong password ≥12 chars |
-   | CRON_SECRET | required for cron | auto-generated |
-   | CLOUDINARY_* | optional | empty = no uploads |
-   | SMTP_*, N8N_*, GEMINI_*, BUFFER_*, TELEGRAM_* | optional | **keep empty to stay SIMULATED** |
-
-3. Deploy. Read logs: `[server] listening`, `[settings] Default settings ensured`.
-4. Health check: `https://<render-url>/api/health` → `{status:"ok", mongo:"connected", version, commit}`.
-   Free tier sleeps after inactivity → first request after sleep is slow (cold
-   start); the client shows a "Server is waking up…" banner.
-
-## 4. Vercel (client)
-1. Vercel → New Project → import the repo, **Root Directory = `client`**.
-2. Environment variable: `VITE_API_URL = https://<render-url>/api`.
-3. Deploy. `vercel.json` rewrites SPA routes to `/index.html` (assets served normally).
-
-## 5. Wire CORS
-Set `CLIENT_URL` on Render to your Vercel URL (e.g. `https://samadhan.vercel.app`)
-and redeploy. CORS allows exactly that origin (never `*`).
-
-## 6. Seed from your laptop (point at Atlas)
-Seeds refuse production unless `ALLOW_DEMO_SEED=true`. Run locally with MONGO_URI
-pointing at Atlas:
-
-**Git Bash**
-```bash
-cd server
-MONGO_URI="mongodb+srv://..." ALLOW_DEMO_SEED=true npm run seed:admin
-MONGO_URI="mongodb+srv://..." ALLOW_DEMO_SEED=true npm run seed:authorities
-MONGO_URI="mongodb+srv://..." ALLOW_DEMO_SEED=true npm run seed:helpers
-MONGO_URI="mongodb+srv://..." ALLOW_DEMO_SEED=true npm run seed:demo
-```
-**Windows PowerShell**
-```powershell
-cd server
-$env:MONGO_URI="mongodb+srv://..."; $env:ALLOW_DEMO_SEED="true"
-npm run seed:admin; npm run seed:authorities; npm run seed:helpers; npm run seed:demo
-Remove-Item Env:ALLOW_DEMO_SEED   # remove the override afterwards
-```
-Then `npm run verify:data` to confirm invariants.
-
-## 7. cron-job.org (free-tier cron)
-node-cron stops when the host sleeps. Create three jobs at cron-job.org:
-- `POST https://<render-url>/api/internal/jobs/autoclose` header `X-Cron-Secret: <CRON_SECRET>` (hourly)
-- `POST https://<render-url>/api/internal/jobs/dispatch-sweep` same header (every 10 min)
-- `GET https://<render-url>/api/health` (every 10 min) — keep-warm ping.
-
-## 8. Smoke test
-`node server/scripts/smoke.mjs https://<render-url> https://<vercel-url>` — checks
-health, envelopes, 404/401, CORS exact origin, security headers, OG tags.
-
-## 9. Release checklist & rollback
-- [ ] health connected, smoke PASS, verify:data PASS
-- [ ] report → support → tier fires; admin login works; Hindi toggles
-- Rollback: Render → Deploys → redeploy a previous deploy; Vercel → Deployments →
-  promote a previous deployment.
-
-## Troubleshooting
-| Symptom | Fix |
+| Capability | Configuration and delivery rules |
 | --- | --- |
-| CORS error in browser | CLIENT_URL on Render must exactly equal the Vercel origin |
-| 401 loop | JWT_SECRET changed → old tokens invalid; re-login |
-| Mongo auth failed | DB user/password wrong, or user lacks readWrite on samadhan |
-| Atlas IP blocked | Network Access allow list (0.0.0.0/0 trade-off above) |
-| Blank page after deploy | VITE_API_URL wrong / Root Directory not `client` |
-| Cold-start timeouts | free tier sleeps; keep-warm ping; client waking banner |
-| OG preview not updating | scrapers cache; PUBLIC_SHARE_BASE_URL must be the backend URL |
+| Report, review and social writing assistance | Set `GEMINI_API_KEY`, `GEMINI_MODEL` and `AI_DAILY_LIMIT`. Requests share a daily UTC budget, default 100. Zero disables hosted calls. Sanitized report text can reach the model. Explain this in the deployment's privacy notice. Avoid putting personal information in reports. |
+| Photos | Set all three `CLOUDINARY_*` values. Uploads are optional and associated with the uploading account. |
+| Account and member mail | Set `SMTP_HOST`, port, TLS mode, account credentials, a verified `SMTP_FROM` and `ENABLE_MEMBER_EMAIL=true`. Leave `DISPATCH_OVERRIDE_TO` empty. Verification and reset codes are sent on request. Activity email requires a verified address and consent. Members can turn it off in Profile. |
+| Department email | Add active, non-fallback department contacts with valid addresses, city aliases and categories in Admin → Dispatch → Authorities. Use SMTP and `ENABLE_LIVE_OUTREACH=true`. A report needs its supporter target, acknowledged or in-progress status and no outstanding flags. Demo reports remain previews. |
+| Social | The same live switch and review criteria apply. Choose `REVIEW` for human publishing or `AUTO` for eligible template posts under Admin → Social. Fresh settings default to `AUTO` with live delivery disabled. Regenerated AI drafts require manual publication. WhatsApp is manual sharing. |
+| X, Facebook, Instagram | Configure `BUFFER_API_KEY` and the corresponding `BUFFER_CHANNEL_X`, `BUFFER_CHANNEL_FB`, `BUFFER_CHANNEL_IG`. Instagram also requires an approved `BUFFER_IMAGE_ASSET_ID`. Use `BUFFER_POST_MODE=shareNow` or `addToQueue`. Submission is tracked separately from publication. |
+| Telegram | Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` for a channel the bot may post to. |
+| Reddit | Configure the approved app's client ID, client secret, refresh token, user agent and destination subreddit using the five `REDDIT_*` variables. |
+| Optional webhook | Set `N8N_WEBHOOK_URL` and `N8N_WEBHOOK_SECRET` for a controlled HTTPS workflow. Check that the workflow does not also send the same email or social posts. |
+
+`DISPATCH_OVERRIDE_TO` redirects department email only. Social channels and webhooks are independent. To test SMTP delivery in isolation, leave the other integrations unconfigured and disable member email.
+
+## Operations
+
+With `ENABLE_CRON=true`, keep at least one worker awake. To schedule externally instead, disable embedded cron, set a private `CRON_SECRET` and submit authenticated POST requests with the `X-Cron-Secret` header.
+
+| API route | Frequency | Work |
+| --- | --- | --- |
+| `/api/internal/jobs/activity` | Each minute | Resume campaigns, expire unanswered requests, check queued publications and deliver member updates |
+| `/api/internal/jobs/dispatch-sweep` | Every ten minutes | Recover stalled delivery work |
+| `/api/internal/jobs/autoclose` | Hourly | Close resolved issues after the configured window |
+
+Monitor failed jobs, late campaigns and unconfirmed deliveries. Retry only confirmed failures. For uncertain results, check the provider's log before any manual follow-up. Confirm remote removals directly when a takedown needs review. Keep database backups, restore tests, queue monitoring, privacy and moderation procedures in place. Load-test your own deployment before increasing traffic.

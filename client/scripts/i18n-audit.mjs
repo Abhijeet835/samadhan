@@ -43,10 +43,17 @@ for (const m of source.matchAll(/\bt\(\s*['"]([a-zA-Z0-9_.]+)['"]/g)) usedKeys.a
 const dynamicAllowlist = {
   'issues.categories.': ['BROKEN_ROADS', 'SEWAGE_DRAINAGE', 'GARBAGE_MANAGEMENT', 'WATER_ELECTRICITY', 'STRAY_ANIMALS', 'EDUCATION_INFRA', 'PUBLIC_FACILITIES', 'OTHER'],
   'issues.statuses.': ['ACTIVE', 'ACKNOWLEDGED', 'IN_PROGRESS', 'RESOLVED', 'CLOSED', 'REJECTED'],
-  'local.categories.': ['CAB_AUTO', 'GENERAL_STORE', 'GARAGE_MECHANIC', 'SWEETS_BAKERY', 'PLUMBER_ELECTRICIAN', 'APPLIANCE_REPAIR', 'OTHER_LOCAL'],
+  'local.categories.': ['CAB_AUTO', 'GARAGE_MECHANIC', 'PLUMBER_ELECTRICIAN', 'APPLIANCE_REPAIR', 'HOUSE_CLEANING', 'CARPENTER', 'PAINTER', 'PACKERS_MOVERS', 'OTHER_LOCAL'],
+  'report.scope.': ['SMALL', 'MEDIUM', 'LARGE'],
+  'report.steps.': ['details', 'location', 'confirm'],
+  'report.headings.': ['details', 'location', 'confirm'],
+  'assistant.detail.': ['SINCE', 'LANDMARK', 'IMPACT'],
+  'bookings.statuses.': ['PENDING', 'ACCEPTED', 'IN_PROGRESS', 'AWAITING_CONFIRMATION', 'COMPLETED', 'CANCELLED', 'REJECTED', 'EXPIRED'],
+  'bookings.paymentStatuses.': ['HELD', 'REFUNDED', 'SETTLED', 'DIRECT'],
+  'bookings.actions.': ['accept', 'reject', 'cancel', 'start', 'complete', 'rework', 'requestConfirmation'],
   'notifications.types.': ['TIER_1_REACHED', 'TIER_2_REACHED', 'EXPLOSION_TRIGGERED', 'POOL_GOAL_REACHED', 'ISSUE_STATUS_CHANGED', 'ISSUE_REJECTED', 'ISSUE_AUTHORITY_REPLY', 'ISSUE_PLATFORM_CREDIT', 'HELPER_VERIFIED', 'HELPER_REJECTED', 'HELPER_AUTO_HIDDEN', 'HELPER_UNHIDDEN', 'HELPER_REVERIFICATION_REQUIRED', 'HELPER_NEW_REVIEW', 'HELPER_NEW_CONNECT', 'BOOKING_CREATED', 'BOOKING_UPDATED'],
   'errors.': [...enMap.keys()].filter((k) => k.startsWith('errors.')).map((k) => k.slice(7)),
-  'admin.settingKeys.': ['reportFeePaise', 'supportFeePaise', 'tier1Paise', 'tier2Paise', 'smallIssueThreshold', 'mediumIssueThreshold', 'largeIssueThreshold', 'platformCommissionPercent', 'signupCreditPaise', 'duplicateRadiusM', 'duplicateDays', 'autoCloseDays', 'platformCreditMaxPaise', 'demoMode'],
+  'admin.settingKeys.': ['smallIssueThreshold', 'mediumIssueThreshold', 'largeIssueThreshold', 'duplicateRadiusM', 'duplicateDays', 'autoCloseDays', 'demoMode'],
   'issues.flag.reasons.': ['SPAM', 'DUPLICATE', 'INAPPROPRIATE', 'WRONG_LOCATION', 'OTHER'],
 };
 for (const [prefix, values] of Object.entries(dynamicAllowlist)) {
@@ -68,7 +75,8 @@ for (const k of usedKeys) {
 for (const k of enMap.keys()) {
   const leaf = k.split('.').pop();
   const familyUsed = Object.keys(dynamicAllowlist).some((p) => k.startsWith(p));
-  if (!usedKeys.has(k) && !familyUsed && !source.includes(`'${k}'`) && !source.includes(`"${k}"`) && !source.includes(leaf)) {
+  const pluralUsed = /_(one|other)$/.test(k) && usedKeys.has(k.replace(/_(one|other)$/, ''));
+  if (!pluralUsed && !usedKeys.has(k) && !familyUsed && !source.includes(`'${k}'`) && !source.includes(`"${k}"`) && !source.includes(leaf)) {
     warnings.push(`possibly unused: ${k}`);
   }
 }

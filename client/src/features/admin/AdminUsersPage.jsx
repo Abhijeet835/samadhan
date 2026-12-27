@@ -7,13 +7,12 @@ import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
-import { formatPaise } from '@/features/wallet/money';
 import { useAuth } from '@/context/AuthContext';
 
 const inputClass = 'rounded-lg border border-slate-300 px-3 py-2 text-sm';
 
 export default function AdminUsersPage() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { user: me } = useAuth();
   const [q, setQ] = useState('');
   const [role, setRole] = useState('');
@@ -50,10 +49,10 @@ export default function AdminUsersPage() {
 
   return (
     <div>
-      <h1 className="text-2xl font-bold text-slate-900">{t('admin.tabs.users')}</h1>
+      <h1 className="section-title">{t('admin.tabs.users')}</h1>
       <div className="mt-3 flex flex-wrap gap-2">
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('admin.searchUsers')} className={inputClass} />
-        <select value={role} onChange={(e) => setRole(e.target.value)} className={inputClass}>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('admin.searchUsers')} aria-label={t('admin.searchUsers')} className={inputClass} />
+        <select aria-label={t('admin.allRoles')} value={role} onChange={(e) => setRole(e.target.value)} className={inputClass}>
           <option value="">{t('admin.allRoles')}</option>
           {['CONSUMER', 'PROVIDER', 'ADMIN'].map((r) => <option key={r} value={r}>{t(`auth.role.${r.toLowerCase()}`)}</option>)}
         </select>
@@ -69,9 +68,8 @@ export default function AdminUsersPage() {
                 <li key={u._id} className="flex flex-wrap items-center gap-2 rounded-xl bg-white p-3 ring-1 ring-slate-200">
                   <button type="button" onClick={() => openDetail(u)} className="min-w-0 flex-1 text-left">
                     <p className="font-semibold text-slate-900">{u.name} {!u.isActive && <span className="text-xs text-red-600">({t('admin.disabled')})</span>}</p>
-                    <p className="truncate text-xs text-slate-500">{u.email} · {u.role}{u.hasHelperProfile ? ' · helper' : ''}</p>
+                    <p className="truncate text-xs text-slate-500">{u.email} · {t(`auth.role.${u.role.toLowerCase()}`)}{u.hasHelperProfile && u.role !== 'PROVIDER' ? ' · ' + t('auth.role.provider') : ''}</p>
                   </button>
-                  <span className="text-sm font-bold tabular-nums text-slate-700">{formatPaise(u.walletBalancePaise, i18n.language)}</span>
                   {u.role !== 'ADMIN' && String(u._id) !== String(me?._id) && (
                     <Button size="sm" variant="outline" className={cn(u.isActive ? 'border-red-200 text-red-700' : 'border-green-200 text-green-700')} onClick={() => setConfirm(u)}>{u.isActive ? t('admin.disable') : t('admin.enable')}</Button>
                   )}
@@ -86,11 +84,8 @@ export default function AdminUsersPage() {
         {detail && (
           <div className="space-y-3 text-sm">
             <p className="text-slate-500">{detail.user.email} · {detail.user.phone}</p>
-            <p className="font-bold tabular-nums">{formatPaise(detail.walletBalancePaise, i18n.language)}</p>
             <p className="text-xs text-slate-500">{t('admin.counts')}: {detail.counts.issuesReported} {t('admin.reported')} · {detail.counts.issuesSupported} {t('admin.supported')} · {detail.counts.connections} {t('admin.connections')}</p>
-            <ul className="max-h-48 space-y-1 overflow-y-auto">
-              {detail.txns.map((tx) => <li key={tx._id} className="flex justify-between rounded bg-slate-50 px-2 py-1 text-xs"><span>{tx.type}</span><span className="tabular-nums">{formatPaise(tx.amountPaise, i18n.language)}</span></li>)}
-            </ul>
+            {detail.helper && <p>{detail.helper.displayName} · {t(`local.verification.${detail.helper.verificationStatus}`)}</p>}
           </div>
         )}
       </Dialog>

@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 const TITLES = {
   '/': 'meta.title', '/issues': 'issues.feed.title', '/states': 'states.title',
   '/trending': 'trending.title', '/map': 'maps.title', '/report': 'report.title',
-  '/wallet': 'wallet.title', '/profile': 'profile.title', '/my-activity': 'myActivity.title',
+  '/profile': 'profile.title', '/my-activity': 'myActivity.title',
   '/notifications': 'notifications.title', '/local': 'local.title', '/local/search': 'local.searchTitle',
   '/local/register': 'local.registerTitle', '/local/dashboard': 'local.dashboardTitle',
   '/admin': 'admin.title', '/login': 'auth.login.title', '/register': 'auth.register.title',

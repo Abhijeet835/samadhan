@@ -740,3 +740,24 @@ Copy this block and fill it in at the end of each phase:
 1. Test step 1 → expected result
 2. Test step 2 → expected result
 ```
+
+## Phase 10 · Free civic reporting, local bookings and outreach
+
+**Completed 2026-12-27** in the local workspace.
+
+### Backend
+- [x] Added free, atomic support, direct bookings, verified member email and moderated outreach with durable delivery records.
+- [x] Added structured AI assistance, shared quotas, isolated preview and a production startup check.
+
+### Frontend
+- [x] Rebuilt English and Hindi reporting, discovery, provider, booking and moderation journeys. Added downloadable report cards.
+
+### Documentation
+- [x] Updated [API routes](API.md), [deployment](DEPLOYMENT.md), [walkthrough](DEMO.md) and this progress record.
+
+### Manual test checklist
+1. Follow [the local preview instructions](../README.md). Publish a small road report, reach three supporters and acknowledge it as moderator. Check delivery previews.
+2. Request a visit with Ramesh Auto, accept as the provider and verify that cancellation releases the slot.
+3. Switch to Hindi. Check issue pins and download the share card for an acknowledged report that reached its target.
+
+Local verification passed with 180 server tests, 29 client tests, six browser journeys and ten smoke checks. Live integrations and deployment remain unverified.

@@ -1,56 +1,40 @@
-import { useEffect } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 export function Dialog({ open, onClose, title, children, maxWidth = 'max-w-md' }) {
   const { t } = useTranslation();
-
+  const dialog = useRef(null);
+  const heading = useId();
   useEffect(() => {
-    if (!open) return undefined;
-    const onKey = (e) => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    const prev = document.body.style.overflow;
+    if (!open) return;
+    const node = dialog.current;
+    const previous = document.body.style.overflow;
+    node.showModal();
     document.body.style.overflow = 'hidden';
     return () => {
-      document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prev;
+      node.close();
+      document.body.style.overflow = previous;
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
-
   return createPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-    >
-      <div
-        className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      <div
-        className={`relative max-h-[85vh] w-full ${maxWidth} overflow-y-auto rounded-t-2xl bg-white p-5 shadow-2xl sm:rounded-2xl`}
-      >
-        <div className="mb-3 flex items-start justify-between gap-3">
-          <h2 className="text-lg font-semibold text-slate-900">{title}</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-full p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
-            aria-label={t('common.close')}
-          >
+    <dialog ref={dialog} aria-labelledby={heading}
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
+      className={`m-auto max-h-[90dvh] w-[calc(100%-1.5rem)] ${maxWidth} overflow-auto rounded-[22px] bg-white text-foreground shadow-2xl backdrop:bg-[#092b24]/55 backdrop:backdrop-blur-sm`}>
+      <div className="p-5 sm:p-6">
+        <div className="mb-4 flex items-start justify-between gap-3">
+          <h2 id={heading} className="font-display text-2xl font-semibold leading-tight tracking-tight">{title}</h2>
+          <button type="button" onClick={onClose} className="-mr-1 -mt-1 rounded-full p-2 text-muted-foreground hover:bg-muted" aria-label={t('common.close')}>
             <X className="h-5 w-5" />
           </button>
         </div>
         {children}
       </div>
-    </div>,
+    </dialog>,
     document.body,
   );
 }

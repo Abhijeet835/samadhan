@@ -3,7 +3,6 @@ import mongoose from 'mongoose';
 import Settings from './settings.model.js';
 import Wallet from './wallet.model.js';
 import WalletTxn, { WALLET_TXN_TYPES } from './walletTxn.model.js';
-import { TOPUP_PACKS_PAISE } from './wallet.schema.js';
 import { ApiError } from '../../utils/apiResponse.js';
 
 const CREDIT_TYPES = ['TOPUP', 'REFUND', 'PLATFORM_CREDIT', 'SIGNUP_CREDIT', 'BOOKING_PAYOUT', 'BOOKING_REFUND'];
@@ -12,8 +11,8 @@ const DEBIT_TYPES = ['REPORT_FEE', 'SUPPORT_FEE', 'POOL_CONTRIBUTION', 'BOOKING_
 // All money values are integer paise. Dynamic importance limits & platform
 // commission percent are stored in settings so business logic never hardcodes them.
 const DEFAULT_SETTINGS = Object.freeze({
-  reportFeePaise: 500,
-  supportFeePaise: 100,
+  reportFeePaise: 0,
+  supportFeePaise: 0,
   tier1Paise: 20000,
   tier2Paise: 50000,
   smallIssueThreshold: 25,
@@ -22,7 +21,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   smallPoolGoalPaise: 50000,
   mediumPoolGoalPaise: 250000,
   largePoolGoalPaise: 1000000,
-  platformCommissionPercent: 10,
+  platformCommissionPercent: 0,
   signupCreditPaise: 5000,
   duplicateRadiusM: 100,
   duplicateDays: 30,
@@ -32,10 +31,9 @@ const DEFAULT_SETTINGS = Object.freeze({
   disabledIssueCategories: [],
   disabledHelperCategories: [],
   demoMode: false,
+  demoImportanceThresholds: { SMALL: 3, MEDIUM: 6, LARGE: 12 },
+  demoTierPaise: { tier1Paise: 2000, tier2Paise: 5000 },
 });
-
-const DEMO_TIER_PAISE = Object.freeze({ tier1Paise: 2000, tier2Paise: 5000 });
-const DEMO_IMPORTANCE_THRESHOLDS = Object.freeze({ SMALL: 3, MEDIUM: 6, LARGE: 12 });
 
 /**
  * Seed default settings idempotently. Existing values (e.g. changed by an
@@ -66,7 +64,7 @@ export async function getSetting(key) {
 export async function getEffectiveTierThresholds() {
   const demoMode = await getSetting('demoMode');
   if (demoMode === true) {
-    return { ...DEMO_TIER_PAISE };
+    return getSetting('demoTierPaise');
   }
   return {
     tier1Paise: await getSetting('tier1Paise'),
@@ -77,29 +75,18 @@ export async function getEffectiveTierThresholds() {
 /**
  * Dynamic importance-based supporter thresholds (SMALL / MEDIUM / LARGE).
  */
-export async function getImportanceThresholds() {
-  const demoMode = await getSetting('demoMode');
-  if (demoMode === true) {
-    return { ...DEMO_IMPORTANCE_THRESHOLDS };
+export async function getImportanceThresholds(demoMode) {
+  const demo = demoMode ?? await getSetting('demoMode');
+  const keys = ['smallIssueThreshold', 'mediumIssueThreshold', 'largeIssueThreshold'];
+  const docs = await Settings.find({ key: { $in: demo ? ['demoImportanceThresholds'] : keys } }).lean();
+  const values = Object.fromEntries(docs.map(({ key, value }) => [key, value]));
+  const [SMALL, MEDIUM, LARGE] = demo
+    ? ['SMALL', 'MEDIUM', 'LARGE'].map(k => values.demoImportanceThresholds?.[k])
+    : keys.map(key => values[key]);
+  if (![SMALL, MEDIUM, LARGE].every(Number.isSafeInteger) || !(0 < SMALL && SMALL < MEDIUM && MEDIUM < LARGE)) {
+    throw new ApiError('Invalid support targets.', 503, 'SETTINGS_INVALID');
   }
-  return {
-    SMALL: await getSetting('smallIssueThreshold').catch(() => 25),
-    MEDIUM: await getSetting('mediumIssueThreshold').catch(() => 50),
-    LARGE: await getSetting('largeIssueThreshold').catch(() => 100),
-  };
-}
-
-export async function getPoolGoalDefaults() {
-  return {
-    SMALL: await getSetting('smallPoolGoalPaise').catch(() => 50000),
-    MEDIUM: await getSetting('mediumPoolGoalPaise').catch(() => 250000),
-    LARGE: await getSetting('largePoolGoalPaise').catch(() => 1000000),
-  };
-}
-
-export async function getCommissionPercent() {
-  const pct = await getSetting('platformCommissionPercent').catch(() => 10);
-  return Number.isFinite(Number(pct)) ? Math.min(50, Math.max(0, Number(pct))) : 10;
+  return { SMALL, MEDIUM, LARGE };
 }
 
 /**
@@ -128,21 +115,29 @@ export async function chargeWallet({ userId, type, amountPaise, issueId, booking
     throw new ApiError('idempotencyKey is required.', 400, 'IDEMPOTENCY_KEY_REQUIRED');
   }
 
+  const checkReplay = (txn) => {
+    if (String(txn.userId) !== String(userId) || txn.type !== type || txn.amountPaise !== amountPaise ||
+        String(txn.issueId ?? '') !== String(issueId ?? '') || String(txn.bookingId ?? '') !== String(bookingId ?? '')) {
+      throw new ApiError('Request key already in use.', 409, 'IDEMPOTENCY_KEY_CONFLICT');
+    }
+  };
   const findIdempotentResult = async () => {
     const txn = await WalletTxn.findOne({ idempotencyKey });
     if (!txn) return null;
+    checkReplay(txn);
     const wallet = await Wallet.findOne({ userId: txn.userId });
     return { txn, wallet, idempotent: true };
   };
 
   // Fast path: this key was already processed.
-  const already = await findIdempotentResult();
+  const already = !outerSession && await findIdempotentResult();
   if (already) return already;
 
   const runInTransaction = async (session) => {
     // Re-check inside the transaction to close the read/write race window.
     const dup = await WalletTxn.findOne({ idempotencyKey }).session(session);
     if (dup) {
+      checkReplay(dup);
       const wallet = await Wallet.findOne({ userId: dup.userId }).session(session);
       return { txn: dup, wallet, idempotent: true };
     }
@@ -221,33 +216,8 @@ export async function ensureWallet(userId) {
  * Wallet summary for GET /api/wallet.
  */
 export async function getWallet(userId) {
-  const wallet = await ensureWallet(userId);
-  return {
-    wallet: {
-      balancePaise: wallet.balancePaise,
-      createdAt: wallet.createdAt,
-      updatedAt: wallet.updatedAt,
-    },
-    topupPacksPaise: [...TOPUP_PACKS_PAISE],
-  };
-}
-
-/**
- * Simulated top-up. Pack validation happens in the Zod schema; the credit
- * itself is atomic and idempotent.
- */
-export async function topupWallet(userId, { amountPaise, idempotencyKey }) {
-  const { txn, wallet, idempotent } = await chargeWallet({
-    userId,
-    type: 'TOPUP',
-    amountPaise,
-    idempotencyKey,
-  });
-  return {
-    wallet: { balancePaise: wallet.balancePaise },
-    txn,
-    idempotent,
-  };
+  const wallet = await Wallet.findOne({ userId }).select('balancePaise createdAt updatedAt -_id').lean();
+  return { wallet: wallet ?? { balancePaise: 0 }, archived: true, topupPacksPaise: [] };
 }
 
 /**

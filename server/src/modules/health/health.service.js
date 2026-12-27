@@ -1,4 +1,3 @@
-import mongoose from 'mongoose';
 import { getDbState } from '../../config/db.js';
 import { env } from '../../config/env.js';
 import { readFileSync } from 'node:fs';
@@ -16,6 +15,8 @@ export function getHealthStatus() {
   const mongo = !env.mongoUri ? 'disabled' : state === 'connected' ? 'connected' : 'disconnected';
   return {
     status: 'ok',
+    ready: state === 'connected',
+    ...(env.nodeEnv === 'preview' && { preview: true }),
     db: state,
     mongo,
     uptimeSec: Math.round((Date.now() - startedAt) / 1000),

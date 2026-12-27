@@ -6,7 +6,6 @@ import { Award, CheckCircle2, Flame, Globe, MapPin } from 'lucide-react';
 import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { formatPaise } from '@/features/wallet/money';
 import { INDIA_STATES_AND_UTS, getStateLabel } from '@/lib/indiaLocations';
 import { currentLang } from '@/features/global/localizeIssue';
 
@@ -62,7 +61,7 @@ export default function StateExplorerPage() {
         <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
           <div>
             <p className="text-xs font-bold uppercase tracking-[0.16em] text-primary">{t('states.eyebrow')}</p>
-            <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-slate-900">{t('states.title')}</h1>
+            <h1 className="mt-1 section-title">{t('states.title')}</h1>
             <p className="mt-1.5 text-sm text-slate-600">{t('states.subtitle')}</p>
           </div>
           <Link to="/issues">
@@ -76,7 +75,7 @@ export default function StateExplorerPage() {
               { label: t('states.kpiTotal'), value: overview.totalIssues, icon: Globe },
               { label: t('states.kpiExplosions'), value: overview.thresholdReachedCount, icon: Flame },
               { label: t('states.kpiResolved'), value: overview.resolvedCount, icon: CheckCircle2 },
-              { label: t('states.kpiPoolTotal'), value: formatPaise(overview.totalFundPaise, i18n.language), icon: Award },
+              { label: t('states.coverage'), value: overview.statesWithIssues, icon: Award },
             ].map(({ label, value, icon: Icon }) => (
               <div key={label} className="surface-card p-4">
                 <div className="flex items-center justify-between">

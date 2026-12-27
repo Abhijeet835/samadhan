@@ -1,6 +1,10 @@
 import * as bookingService from './booking.service.js';
 import { sendSuccess } from '../../utils/apiResponse.js';
 
+export async function availability(req, res) {
+  return sendSuccess(res, await bookingService.getAvailability(req.validated.query, req.user.userId));
+}
+
 export async function create(req, res, next) {
   try {
     const data = await bookingService.createBooking({ consumerId: req.user.userId, data: req.body });

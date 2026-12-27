@@ -1,7 +1,7 @@
+import { ApiError } from '../../utils/apiResponse.js';
 import bcrypt from 'bcrypt';
 import User from './user.model.js';
 import Helper from '../helpers/helper.model.js';
-import { ensureWallet } from '../wallet/wallet.service.js';
 import {
   createTokenPayload,
   generateAccessToken,
@@ -12,6 +12,7 @@ import {
 function sanitizeUser(user, hasHelperProfile = false) {
   const userObject = typeof user.toObject === 'function' ? user.toObject() : { ...user };
   delete userObject.password;
+  delete userObject.sessionVersion;
   userObject.role = normalizeRole(userObject.role);
   userObject.hasHelperProfile = Boolean(hasHelperProfile);
   return userObject;
@@ -33,13 +34,13 @@ export async function registerUser(userData) {
   // Check if user already exists
   const existingUser = await User.findOne({ email: userData.email });
   if (existingUser) {
-    throw new Error('EMAIL_EXISTS');
+    throw new ApiError('Email already registered', 409, 'EMAIL_EXISTS');
   }
 
   // Check phone uniqueness
   const existingPhone = await User.findOne({ phone: userData.phone });
   if (existingPhone) {
-    throw new Error('PHONE_EXISTS');
+    throw new ApiError('Phone already registered', 409, 'PHONE_EXISTS');
   }
 
   // Hash password
@@ -50,14 +51,6 @@ export async function registerUser(userData) {
     ...userData,
     password: hashedPassword,
   });
-
-  // Create wallet + SIGNUP_CREDIT ledger row. If this fails, registration
-  // still succeeds — GET /api/wallet lazily ensures the wallet exactly once.
-  try {
-    await ensureWallet(user._id);
-  } catch (error) {
-    console.error('[wallet] Signup credit failed, will retry lazily:', error.message);
-  }
 
   // Generate tokens
   const payload = createTokenPayload(user);
@@ -83,18 +76,18 @@ export async function loginUser(email, password) {
   const user = await User.findOne({ email }).select('+password');
 
   if (!user) {
-    throw new Error('INVALID_CREDENTIALS');
+    throw new ApiError('Invalid email or password', 401, 'INVALID_CREDENTIALS');
   }
 
   if (!user.isActive) {
-    throw new Error('ACCOUNT_DISABLED');
+    throw new ApiError('Account disabled', 403, 'ACCOUNT_DISABLED');
   }
 
   // Verify password
   const isPasswordValid = await bcrypt.compare(password, user.password);
 
   if (!isPasswordValid) {
-    throw new Error('INVALID_CREDENTIALS');
+    throw new ApiError('Invalid email or password', 401, 'INVALID_CREDENTIALS');
   }
 
   // Update last login
@@ -123,7 +116,7 @@ export async function getUserProfile(userId) {
   const user = await User.findById(userId);
 
   if (!user) {
-    throw new Error('USER_NOT_FOUND');
+    throw new ApiError('User not found', 404, 'USER_NOT_FOUND');
   }
 
   return sanitizeUserWithFlags(user);
@@ -139,14 +132,14 @@ export async function updateUserProfile(userId, updates) {
   const user = await User.findById(userId);
 
   if (!user) {
-    throw new Error('USER_NOT_FOUND');
+    throw new ApiError('User not found', 404, 'USER_NOT_FOUND');
   }
 
   // Check phone uniqueness if updating phone
   if (updates.phone && updates.phone !== user.phone) {
     const existingPhone = await User.findOne({ phone: updates.phone });
     if (existingPhone) {
-      throw new Error('PHONE_EXISTS');
+      throw new ApiError('Phone already registered', 409, 'PHONE_EXISTS');
     }
   }
 
@@ -163,6 +156,8 @@ export async function updateUserProfile(userId, updates) {
     delete updates.homeLocation;
   }
 
+  if (updates.emailUpdates && !user.isEmailVerified) throw new ApiError('Verify the email address first', 409, 'EMAIL_NOT_VERIFIED');
+  if (updates.phone && updates.phone !== user.phone) user.isPhoneVerified = false;
   // Apply other updates
   Object.assign(user, updates);
 
@@ -182,19 +177,23 @@ export async function changePassword(userId, currentPassword, newPassword) {
   const user = await User.findById(userId).select('+password');
 
   if (!user) {
-    throw new Error('USER_NOT_FOUND');
+    throw new ApiError('User not found', 404, 'USER_NOT_FOUND');
   }
 
   // Verify current password
   const isPasswordValid = await bcrypt.compare(currentPassword, user.password);
 
   if (!isPasswordValid) {
-    throw new Error('INVALID_PASSWORD');
+    throw new ApiError('Current password is incorrect', 400, 'INVALID_PASSWORD');
   }
 
   // Hash and save new password
-  user.password = await bcrypt.hash(newPassword, SALT_ROUNDS);
-  await user.save();
+  const password = await bcrypt.hash(newPassword, SALT_ROUNDS);
+  const updated = await User.findOneAndUpdate({ _id: userId, password: user.password, isActive: true },
+    { $inc: { sessionVersion: 1 }, $set: { password } }, { returnDocument: 'after' });
+  if (!updated) throw new ApiError('Please sign in again', 401, 'INVALID_TOKEN');
+  const payload = createTokenPayload(updated);
+  return { accessToken: generateAccessToken(payload), refreshToken: generateRefreshToken(payload) };
 }
 
 /**
@@ -207,7 +206,7 @@ export async function switchMode(userId, mode) {
   const user = await User.findById(userId);
 
   if (!user) {
-    throw new Error('USER_NOT_FOUND');
+    throw new ApiError('User not found', 404, 'USER_NOT_FOUND');
   }
 
   user.activeMode = mode;
@@ -221,17 +220,18 @@ export async function switchMode(userId, mode) {
  * @param {string} userId - User ID from refresh token
  * @returns {Promise<Object>} New tokens
  */
-export async function refreshAccessToken(userId) {
+export async function refreshAccessToken(userId, version) {
   const user = await User.findById(userId);
 
   if (!user) {
-    throw new Error('USER_NOT_FOUND');
+    throw new ApiError('User not found', 404, 'USER_NOT_FOUND');
   }
 
   if (!user.isActive) {
-    throw new Error('ACCOUNT_DISABLED');
+    throw new ApiError('Account disabled', 403, 'ACCOUNT_DISABLED');
   }
 
+  if (version !== user.sessionVersion) throw new ApiError('Please sign in again', 401, 'INVALID_TOKEN');
   const payload = createTokenPayload(user);
   const accessToken = generateAccessToken(payload);
   const refreshToken = generateRefreshToken(payload);

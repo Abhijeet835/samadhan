@@ -10,6 +10,7 @@ const check = async (name, fn) => {
 const j = (r) => r.json();
 
 await check('health 200', async () => (await fetch(`${base}/api/health`)).status === 200);
+await check('ready for traffic', async () => (await j(await fetch(`${base}/api/health/ready`))).data?.ready === true);
 await check('issues meta envelope', async () => (await j(await fetch(`${base}/api/issues/meta`))).success === true);
 await check('helpers meta envelope', async () => (await j(await fetch(`${base}/api/helpers/meta`))).success === true);
 await check('unknown api → 404 envelope', async () => {

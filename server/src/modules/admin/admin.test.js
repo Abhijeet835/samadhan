@@ -45,7 +45,7 @@ describe('Admin RBAC matrix', () => {
     const routes = [
       ['get', '/api/admin/issues'], ['get', `/api/admin/issues/${issue._id}`],
       ['post', `/api/admin/issues/${issue._id}/transition`], ['patch', `/api/admin/issues/${issue._id}/authority`],
-      ['post', `/api/admin/issues/${issue._id}/authority-reply`], ['post', `/api/admin/issues/${issue._id}/credit`],
+      ['post', `/api/admin/issues/${issue._id}/authority-reply`], ['post', `/api/admin/issues/${issue._id}/brief`],
       ['post', `/api/admin/issues/${issue._id}/flags/dismiss`],
       ['get', '/api/admin/users'], ['get', `/api/admin/users/${citizen._id}`], ['patch', `/api/admin/users/${citizen._id}`],
       ['get', '/api/admin/settings'], ['patch', '/api/admin/settings'],
@@ -71,6 +71,8 @@ describe('Admin transition wrapper + rejection', () => {
 
     const short = await request(app).post(`/api/admin/issues/${issue._id}/transition`).set(A()).send({ status: 'REJECTED', note: 'short' });
     expect(short.status).toBe(400);
+    const otherPath = await request(app).post('/api/issues/' + issue._id + '/transition').set(A()).send({ status: 'REJECTED', note: 'short' });
+    expect(otherPath.status).toBe(400);
 
     const ok = await request(app).post(`/api/admin/issues/${issue._id}/transition`).set(A()).send({ status: 'REJECTED', note: 'This is spam content' });
     expect(ok.status).toBe(200);
@@ -85,34 +87,14 @@ describe('Admin transition wrapper + rejection', () => {
   });
 });
 
-describe('Platform credit', () => {
-  it('idempotent, invariant, crosses tier, not refunded on reject, max bound, terminal 409', async () => {
-    await Settings.updateOne({ key: 'tier1Paise' }, { $set: { value: 1000 } });
-    const reporter = await funded();
-    const issue = await report(reporter);
-    const key = `credit:${Math.random().toString(36).slice(2)}`;
-    const c1 = await request(app).post(`/api/admin/issues/${issue._id}/credit`).set(A()).send({ amountPaise: 600, reason: 'Community boost', idempotencyKey: key });
-    expect(c1.status).toBe(200);
-    expect(c1.body.data.tierUnlocked).toContain(1);
-    const c2 = await request(app).post(`/api/admin/issues/${issue._id}/credit`).set(A()).send({ amountPaise: 600, reason: 'Community boost', idempotencyKey: key });
-    expect(c2.body.data.idempotent).toBe(true);
-    const iss = await Issue.findById(issue._id);
-    expect(iss.fundPaise).toBe(500 + 600);
-    expect(iss.platformCreditPaise).toBe(600);
-    expect(iss.supporterCount).toBe(1);
-    expect(await WalletTxn.countDocuments({ issueId: issue._id, type: 'PLATFORM_CREDIT' })).toBe(0);
-
-    const supports = await IssueSupport.aggregate([{ $match: { issueId: new mongoose.Types.ObjectId(issue._id) } }, { $group: { _id: null, t: { $sum: '$amountPaise' } } }]);
-    expect(iss.fundPaise).toBe((supports[0]?.t ?? 0) + iss.platformCreditPaise);
-
-    expect((await request(app).post(`/api/admin/issues/${issue._id}/credit`).set(A()).send({ amountPaise: 999999, reason: 'too big', idempotencyKey: `k:${Math.random()}` })).status).toBe(400);
-    const other = await report(reporter);
-    expect((await request(app).post(`/api/admin/issues/${other._id}/credit`).set(A()).send({ amountPaise: 100, reason: 'reuse key', idempotencyKey: key })).status).toBe(409);
-
-    await request(app).post(`/api/admin/issues/${issue._id}/transition`).set(A()).send({ status: 'REJECTED', note: 'reject after credit' });
+describe('Community targets', () => {
+  it('prevents using platform credits to push an issue over its support target', async () => {
+    const issue = await report(await funded());
+    const credit = await request(app).post(`/api/admin/issues/${issue._id}/credit`).set(A())
+      .send({ amountPaise: 600, reason: 'Community boost', idempotencyKey: crypto.randomUUID() });
+    expect(credit.status).toBe(404);
     expect((await Issue.findById(issue._id)).fundPaise).toBe(0);
-    expect((await Wallet.findOne({ userId: reporter._id })).balancePaise).toBe(14500); // report fee refunded, credit NOT refunded, other issue fee remains
-    await Settings.updateOne({ key: 'tier1Paise' }, { $set: { value: 20000 } });
+    expect((await Issue.findById(issue._id)).supporterCount).toBe(1);
   });
 });
 
@@ -129,6 +111,11 @@ describe('Authority reply + assign, issue flags', () => {
     expect(bad.body.error.code).toBe('CONTACT_IN_TEXT');
     const reply = await request(app).post(`/api/admin/issues/${issue._id}/authority-reply`).set(A()).send({ message: 'Work scheduled for next week.' });
     expect(reply.status).toBe(200);
+    const unassign = await request(app).patch('/api/admin/issues/' + issue._id + '/authority').set(A()).send({ authorityId: null });
+    expect(unassign.status).toBe(200);
+    const stale = await request(app).post('/api/admin/issues/' + issue._id + '/authority-reply').set(A())
+      .send({ message: 'Work scheduled for next week.', authorityId: String(authority._id) });
+    expect(stale.body.error.code).toBe('AUTHORITY_CHANGED');
 
     const inactive = await Authority.create({ nameEn: 'Inactive', nameHi: 'x', department: 'X', categories: ['*'], cityKeys: ['*'], email: 'i@example.org', isActive: false });
     expect((await request(app).patch(`/api/admin/issues/${issue._id}/authority`).set(A()).send({ authorityId: String(inactive._id) })).status).toBe(400);
@@ -166,16 +153,18 @@ describe('Admin users', () => {
 });
 
 describe('Settings + categories', () => {
-  it('bounds, tier2>tier1, effect on fee + meta, audit, zero rejected', async () => {
+  it('validates increasing support targets, rejects paid options and audits changes', async () => {
     expect((await request(app).patch('/api/admin/settings').set(A()).send({ reportFeePaise: 0 })).status).toBe(400);
     expect((await request(app).patch('/api/admin/settings').set(A()).send({ reportFeePaise: 99999 })).status).toBe(400);
     expect((await request(app).patch('/api/admin/settings').set(A()).send({ tier1Paise: 5000, tier2Paise: 4000 })).status).toBe(400);
-    const ok = await request(app).patch('/api/admin/settings').set(A()).send({ reportFeePaise: 700 });
+    const bad = await request(app).patch('/api/admin/settings').set(A()).send({ smallIssueThreshold: 50 });
+    expect(bad.body.error.code).toBe('THRESHOLD_ORDER_INVALID');
+    const ok = await request(app).patch('/api/admin/settings').set(A()).send({ smallIssueThreshold: 15 });
     expect(ok.status).toBe(200);
-    expect(ok.body.data.before.reportFeePaise).toBe(500);
-    expect(ok.body.data.after.reportFeePaise).toBe(700);
-    expect((await request(app).get('/api/issues/meta')).body.data.reportFeePaise).toBe(700);
-    await request(app).patch('/api/admin/settings').set(A()).send({ reportFeePaise: 500 });
+    expect(ok.body.data.before.smallIssueThreshold).toBe(25);
+    expect(ok.body.data.after.smallIssueThreshold).toBe(15);
+    expect((await request(app).get('/api/issues/meta')).body.data.importanceThresholds.SMALL).toBe(15);
+    await request(app).patch('/api/admin/settings').set(A()).send({ smallIssueThreshold: 25 });
     expect(await AuditLog.countDocuments({ action: 'SETTINGS_PATCH' })).toBeGreaterThanOrEqual(1);
   });
 
@@ -193,13 +182,19 @@ describe('Settings + categories', () => {
 });
 
 describe('Dashboard + audit viewer', () => {
-  it('dashboard integer paise, revenue = fees - refunds, zero-filled days', async () => {
+  it('dashboard tracks actual service activity with complete IST days and credential-free readiness', async () => {
     const res = await request(app).get('/api/admin/dashboard?days=7').set(A());
     expect(res.status).toBe(200);
     const d = res.body.data;
-    expect(d.simulatedRevenue.netPaise).toBe(d.simulatedRevenue.grossFeesPaise - d.simulatedRevenue.refundsPaise);
+    expect(d.simulatedRevenue).toBeUndefined();
+    expect(d.funds).toBeUndefined();
     expect(Object.keys(d.series.issuesPerDay)).toHaveLength(7);
-    expect(Number.isInteger(d.funds.openFundPaise)).toBe(true);
+    expect(Object.keys(d.series.bookingsPerDay)).toEqual(Object.keys(d.series.issuesPerDay));
+    expect(Object.keys(d.series.issuesPerDay).at(-1)).toBe(new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10));
+    expect(Object.values(d.series.issuesPerDay).reduce((a, b) => a + b)).toBe(d.issues.newInRange);
+    expect(d.integrations.channels).toHaveProperty('INSTAGRAM');
+    expect(Object.values(d.integrations.channels).every(x => typeof x === 'boolean')).toBe(true);
+    expect(JSON.stringify(d.integrations)).not.toMatch(/secret|smtpHost|apiKey|password|https?:|@/i);
   });
 
   it('audit lists legacy + new rows, no PII, no mutation endpoints', async () => {

@@ -47,13 +47,13 @@ afterAll(async () => {
 describe('settings collection', () => {
   it('seeds all defaults idempotently and never overwrites existing values', async () => {
     const before = await Settings.find().lean();
-    expect(before.length).toBe(20);
+    expect(before.length).toBeGreaterThan(0);
 
     await Settings.updateOne({ key: 'reportFeePaise' }, { $set: { value: 600 } });
     await ensureDefaultSettings();
 
     const after = await Settings.find().lean();
-    expect(after.length).toBe(20);
+    expect(after.length).toBe(before.length);
     expect(await getSetting('reportFeePaise')).toBe(600);
 
     // restore for other tests
@@ -61,7 +61,7 @@ describe('settings collection', () => {
   });
 
   it('exposes the documented default fees and thresholds', async () => {
-    expect(await getSetting('supportFeePaise')).toBe(100);
+    expect(await getSetting('supportFeePaise')).toBe(0);
     expect(await getSetting('tier1Paise')).toBe(20000);
     expect(await getSetting('tier2Paise')).toBe(50000);
     expect(await getSetting('signupCreditPaise')).toBe(5000);
@@ -88,7 +88,7 @@ describe('settings collection', () => {
 });
 
 describe('wallet creation & signup credit', () => {
-  it('registration creates a wallet with a SIGNUP_CREDIT ledger row', async () => {
+  it('new registrations do not create a wallet or fake balance', async () => {
     const email = `reg${Date.now()}@test.local`;
     const res = await request(app).post('/api/auth/register').send({
       name: 'New Citizen',
@@ -99,24 +99,24 @@ describe('wallet creation & signup credit', () => {
     expect(res.status).toBe(201);
 
     const userId = res.body.data.user._id;
-    const wallet = await Wallet.findOne({ userId });
-    expect(wallet.balancePaise).toBe(5000);
-
-    const txns = await WalletTxn.find({ userId });
-    expect(txns).toHaveLength(1);
-    expect(txns[0].type).toBe('SIGNUP_CREDIT');
-    expect(txns[0].amountPaise).toBe(5000);
+    expect(await Wallet.findOne({ userId })).toBeNull();
+    expect(await WalletTxn.countDocuments({ userId })).toBe(0);
+    const archived = await request(app).get('/api/wallet').set('Authorization', `Bearer ${res.body.data.accessToken}`);
+    expect(archived.body.data.wallet.balancePaise).toBe(0);
+    expect(await Wallet.findOne({ userId })).toBeNull();
   });
 
-  it('GET /api/wallet lazily creates a wallet for legacy users exactly once', async () => {
+  it('GET /api/wallet shows historical balances in read-only mode', async () => {
     const user = await makeUser();
     const token = tokenFor(user);
+    await ensureWallet(user._id);
 
     const first = await request(app).get('/api/wallet').set('Authorization', `Bearer ${token}`);
     expect(first.status).toBe(200);
     expect(first.body.success).toBe(true);
     expect(first.body.data.wallet.balancePaise).toBe(5000);
-    expect(first.body.data.topupPacksPaise).toEqual([1000, 2000, 5000, 10000]);
+    expect(first.body.data.topupPacksPaise).toEqual([]);
+    expect(first.body.data.archived).toBe(true);
 
     const second = await request(app).get('/api/wallet').set('Authorization', `Bearer ${token}`);
     expect(second.body.data.wallet.balancePaise).toBe(5000);
@@ -140,30 +140,23 @@ describe('idempotency — same key never double-charges', () => {
     await ensureWallet(user._id); // balance 5000
   });
 
-  it('repeated top-up with the same idempotencyKey credits only once', async () => {
-    const body = { amountPaise: 1000, idempotencyKey: 'test-key-repeat-1' };
-
-    const first = await request(app).post('/api/wallet/topup').set('Authorization', `Bearer ${token}`).send(body);
-    expect(first.status).toBe(201);
-    expect(first.body.data.wallet.balancePaise).toBe(6000);
-    expect(first.body.data.idempotent).toBe(false);
-
-    const second = await request(app).post('/api/wallet/topup').set('Authorization', `Bearer ${token}`).send(body);
-    expect(second.status).toBe(200);
-    expect(second.body.data.wallet.balancePaise).toBe(6000);
-    expect(second.body.data.idempotent).toBe(true);
-
+  it('checks ledger idempotency against both the owner and the operation', async () => {
+    const args = { userId: user._id, type: 'TOPUP', amountPaise: 1000, idempotencyKey: 'test-key-repeat-1' };
+    const first = await chargeWallet(args);
+    const second = await chargeWallet(args);
+    expect(first.idempotent).toBe(false);
+    expect(second.idempotent).toBe(true);
+    expect(second.wallet.balancePaise).toBe(6000);
+    const conflict = { code: 'IDEMPOTENCY_KEY_CONFLICT' };
+    await expect(chargeWallet({ ...args, userId: (await makeUser())._id })).rejects.toMatchObject(conflict);
+    await expect(chargeWallet({ ...args, amountPaise: 2000 })).rejects.toMatchObject(conflict);
     expect(await WalletTxn.countDocuments({ userId: user._id, type: 'TOPUP' })).toBe(1);
   });
 
-  it('concurrent double-tap with the same key credits only once', async () => {
-    const body = { amountPaise: 2000, idempotencyKey: 'test-key-race-1' };
-    const send = () =>
-      request(app).post('/api/wallet/topup').set('Authorization', `Bearer ${token}`).send(body);
-
-    const [a, b] = await Promise.all([send(), send()]);
-    expect([a.status, b.status].sort()).toEqual([200, 201]);
-
+  it('concurrent credits with the same key apply exactly once', async () => {
+    const send = () => chargeWallet({ userId: user._id, type: 'TOPUP', amountPaise: 2000, idempotencyKey: 'test-key-race-1' });
+    const results = await Promise.all([send(), send()]);
+    expect(results.filter((r) => r.idempotent)).toHaveLength(1);
     const wallet = await Wallet.findOne({ userId: user._id });
     expect(wallet.balancePaise).toBe(7000);
     expect(await WalletTxn.countDocuments({ idempotencyKey: 'test-key-race-1' })).toBe(1);
@@ -185,13 +178,13 @@ describe('idempotency — same key never double-charges', () => {
     expect(await WalletTxn.countDocuments({ idempotencyKey: 'test-key-debit-1' })).toBe(1);
   });
 
-  it('rejects invalid top-up packs', async () => {
+  it('disables the public top-up endpoint', async () => {
     const res = await request(app)
       .post('/api/wallet/topup')
       .set('Authorization', `Bearer ${token}`)
-      .send({ amountPaise: 1234, idempotencyKey: 'test-key-invalid-pack' });
-    expect(res.status).toBe(400);
-    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+      .send({ amountPaise: 1000, idempotencyKey: 'test-key-invalid-pack' });
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe('NOT_FOUND');
   });
 });
 

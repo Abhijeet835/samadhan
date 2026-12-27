@@ -1,5 +1,14 @@
+import { suggestReport } from './issue.assist.service.js';
 import * as issueService from './issue.service.js';
 import { sendSuccess } from '../../utils/apiResponse.js';
+
+export async function assist(req, res, next) {
+  try {
+    return sendSuccess(res, await suggestReport(req.body));
+  } catch (error) {
+    return next(error);
+  }
+}
 
 /**
  * GET /api/issues/meta — public wizard metadata
@@ -84,7 +93,7 @@ export async function transition(req, res, next) {
 }
 
 /**
- * POST /api/issues/:issueId/support — protected paid +1
+ * POST /api/issues/:issueId/support — protected one-vote support
  */
 export async function support(req, res, next) {
   try {
@@ -92,7 +101,6 @@ export async function support(req, res, next) {
       issueId: req.params.issueId,
       userId: req.user.userId,
       idempotencyKey: req.body.idempotencyKey,
-      amountPaise: req.body.amountPaise,
     });
     return sendSuccess(res, result, result.idempotent ? 200 : 201);
   } catch (error) {
@@ -119,19 +127,6 @@ export async function partners(req, res, next) {
 export async function resolveIssue(req, res, next) {
   try {
     const issue = await issueService.recordResolution({
-      issueId: req.params.issueId,
-      actor: { userId: req.user.userId, role: req.user.role },
-      data: req.body,
-    });
-    return sendSuccess(res, { issue });
-  } catch (error) {
-    return next(error);
-  }
-}
-
-export async function addUtilization(req, res, next) {
-  try {
-    const issue = await issueService.addFundUtilization({
       issueId: req.params.issueId,
       actor: { userId: req.user.userId, role: req.user.role },
       data: req.body,

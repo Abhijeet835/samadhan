@@ -12,6 +12,8 @@ export const SOCIAL_PLATFORMS = [
 export const SOCIAL_POST_STATUSES = [
   'GENERATED',
   'POSTING',
+  'SUBMITTED',
+  'UNCERTAIN',
   'POSTED',
   'SIMULATED',
   'FAILED',
@@ -67,6 +69,8 @@ const socialPostSchema = new mongoose.Schema(
       enum: SOCIAL_POST_STATUSES,
       default: 'GENERATED',
     },
+    manualReview: { type: Boolean, default: false },
+    checkAfter: Date,
     externalId: String,
     externalUrl: String,
     shareClicks: {
@@ -79,6 +83,8 @@ const socialPostSchema = new mongoose.Schema(
       maxlength: 500,
     },
     takedownReason: String,
+    removalState: { type: String, enum: ['NONE', 'CHECK', 'CONFIRMED'], default: 'NONE' },
+    wasQueued: { type: Boolean, default: false },
   },
   {
     timestamps: true,
@@ -87,6 +93,7 @@ const socialPostSchema = new mongoose.Schema(
 
 // Composite index: (issueId, tier)
 socialPostSchema.index({ issueId: 1, tier: 1 });
+socialPostSchema.index({ status: 1, checkAfter: 1 });
 
 // Unique index for idempotency: one post per (issueId, tier, platform)
 socialPostSchema.index({ issueId: 1, tier: 1, platform: 1 }, { unique: true });

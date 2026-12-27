@@ -8,6 +8,7 @@ import { authenticate, optionalAuth } from '../../middleware/auth.middleware.js'
 import { validate } from '../../middleware/validate.middleware.js';
 import { rateLimit } from '../../middleware/rateLimit.middleware.js';
 import {
+  assistSchema,
   createIssueSchema,
   issueIdParamSchema,
   listIssuesQuerySchema,
@@ -16,13 +17,13 @@ import {
   resolveIssueSchema,
   supportIssueSchema,
   transitionIssueSchema,
-  utilizationSchema,
 } from './issue.schema.js';
 
 const router = express.Router();
 
 // Literal paths MUST be registered before "/:issueId" so the param route
 // never swallows them.
+router.post('/assist', authenticate, rateLimit({ max: 8, perUser: true }), validate(assistSchema), issueController.assist);
 router.get('/meta', issueController.getMeta);
 router.get('/stats/locations', issueController.locationStats);
 router.get('/stats/partners', issueController.partners);
@@ -36,7 +37,7 @@ router.get(
 router.get('/trending', validate(trendingQuerySchema, 'query'), socialController.trending);
 router.get('/map', rateLimit({ windowMs: 60_000, max: 60 }), validate(mapQuerySchema, 'query'), issueController.map);
 router.get('/', validate(listIssuesQuerySchema, 'query'), issueController.list);
-router.post('/', authenticate, validate(createIssueSchema), issueController.create);
+router.post('/', authenticate, rateLimit({ max: 12, perUser: true }), validate(createIssueSchema), issueController.create);
 
 router.param('issueId', (req, _res, next, value) => {
   try {
@@ -49,7 +50,7 @@ router.param('issueId', (req, _res, next, value) => {
 
 router.get('/:issueId', optionalAuth, issueController.detail);
 router.get('/:issueId/social', socialController.getIssuePosts);
-router.post('/:issueId/support', authenticate, validate(supportIssueSchema), issueController.support);
+router.post('/:issueId/support', authenticate, rateLimit({ max: 60, perUser: true }), validate(supportIssueSchema), issueController.support);
 router.get(
   '/:issueId/supporters',
   optionalAuth,
@@ -58,7 +59,6 @@ router.get(
 );
 router.post('/:issueId/transition', authenticate, validate(transitionIssueSchema), issueController.transition);
 router.post('/:issueId/resolve', authenticate, validate(resolveIssueSchema), issueController.resolveIssue);
-router.post('/:issueId/utilization', authenticate, validate(utilizationSchema), issueController.addUtilization);
 router.post('/:issueId/flag', authenticate, rateLimit({ windowMs: 60_000, max: 20 }), validate(issueFlagSchema), issueController.flag);
 
 export default router;

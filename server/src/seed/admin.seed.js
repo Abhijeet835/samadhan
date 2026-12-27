@@ -1,83 +1,38 @@
 import bcrypt from 'bcrypt';
-import mongoose from 'mongoose';
 import { env } from '../config/env.js';
-import { connectDB } from '../config/db.js';
+import { connectDB, disconnectDB } from '../config/db.js';
 import User from '../modules/users/user.model.js';
 import { guardAdminSeed } from './seedGuard.util.js';
 
 guardAdminSeed();
 
-const SALT_ROUNDS = 10;
-
-/**
- * Seed admin user
- * Creates or updates the admin account with credentials from .env
- */
 async function seedAdmin() {
-  try {
-    console.log('[seed] Connecting to MongoDB...');
-    await connectDB();
-
-    const adminEmail = env.adminEmail;
-    const adminPassword = env.adminPassword;
-
-    if (!adminEmail || !adminPassword) {
-      console.error(
-        '[seed] ADMIN_EMAIL and ADMIN_PASSWORD must be set in .env',
-      );
-      process.exit(1);
-    }
-
-    // Check if admin already exists
-    let admin = await User.findOne({ email: adminEmail });
-
-    if (admin) {
-      console.log(`[seed] Admin user already exists: ${adminEmail}`);
-      console.log('[seed] Updating admin credentials...');
-
-      // Update password
-      admin.password = await bcrypt.hash(adminPassword, SALT_ROUNDS);
-      admin.role = 'ADMIN';
-      admin.isActive = true;
-      await admin.save();
-
-      console.log('[seed] ✓ Admin credentials updated');
-    } else {
-      console.log('[seed] Creating new admin user...');
-
-      // Create new admin
-      admin = await User.create({
-        name: 'Admin',
-        email: adminEmail,
-        password: await bcrypt.hash(adminPassword, SALT_ROUNDS),
-        phone: '9999999999', // Placeholder admin phone
-        role: 'ADMIN',
-        language: 'en',
-        activeMode: 'GLOBAL',
-        isActive: true,
-        isEmailVerified: true,
-        isPhoneVerified: true,
-      });
-
-      console.log('[seed] ✓ Admin user created');
-    }
-
-    console.log('');
-    console.log('═══════════════════════════════════════');
-    console.log('  Admin Credentials');
-    console.log('═══════════════════════════════════════');
-    console.log(`  Email:    ${adminEmail}`);
-    console.log(`  Password: ${adminPassword}`);
-    console.log('═══════════════════════════════════════');
-    console.log('');
-
-    console.log('[seed] Admin seeding completed successfully');
-    process.exit(0);
-  } catch (error) {
-    console.error('[seed] Admin seeding failed:', error);
-    process.exit(1);
+  const { adminEmail, adminPassword, adminPhone } = env;
+  if (!adminEmail || !adminPassword || !/^[6-9]\d{9}$/.test(adminPhone)) {
+    throw new Error('Configure ADMIN_EMAIL, ADMIN_PASSWORD and ADMIN_PHONE.');
+  }
+  if (!(await connectDB())) throw new Error('No database connection.');
+  await User.init();
+  const existing = await User.findOne({ email: adminEmail });
+  if (existing && (existing.role !== 'ADMIN' || existing.phone !== adminPhone || !existing.isActive)) {
+    throw new Error('Account already exists. Refusing to promote, reactivate or change identity.');
+  }
+  const password = await bcrypt.hash(adminPassword, 12);
+  if (existing) {
+    await User.updateOne({ _id: existing._id, role: 'ADMIN' }, { $set: { password }, $inc: { sessionVersion: 1 } });
+    console.log('[seed] Admin password updated. Previous sessions invalidated.');
+  } else {
+    if (await User.exists({ phone: adminPhone })) throw new Error('Phone number already registered.');
+    await User.create({ name: 'Admin', role: 'ADMIN', email: adminEmail, phone: adminPhone, password });
+    console.log('[seed] Admin created.');
   }
 }
 
-// Run seed if executed directly
-seedAdmin();
+try {
+  await seedAdmin();
+} catch (error) {
+  console.error('[seed] Admin setup failed.', error.constructor === Error ? error.message : error.name);
+  process.exitCode = 1;
+} finally {
+  await disconnectDB();
+}

@@ -88,7 +88,11 @@ export async function verifyData() {
   // 5. booking commission invariant
   const bookings = await Booking.find().lean();
   for (const b of bookings) {
-    if (b.amountPaise !== b.commissionPaise + b.providerPayoutPaise) {
+    if (b.paymentStatus === 'DIRECT') {
+      if (b.commissionRatePercent || b.commissionPaise || b.providerPayoutPaise) {
+        violations.push(`booking ${b._id}: direct booking must not carry a platform commission or payout`);
+      }
+    } else if (b.amountPaise !== b.commissionPaise + b.providerPayoutPaise) {
       violations.push(`booking ${b._id}: amount ${b.amountPaise} ≠ commission ${b.commissionPaise} + payout ${b.providerPayoutPaise}`);
     }
   }

@@ -1,125 +1,72 @@
-/**
- * Buffer publisher for X, Facebook, and Instagram.
- * Uses Buffer's GraphQL API with ONE adapter.
- */
-
 import { env } from '../../../config/env.js';
 
-const PLATFORM_CHANNEL_MAP = {
-  X: env.bufferChannelX,
-  FACEBOOK: env.bufferChannelFb,
-  INSTAGRAM: env.bufferChannelIg,
-};
+const channel = platform => ({
+  X: env.bufferChannelX, FACEBOOK: env.bufferChannelFb, INSTAGRAM: env.bufferChannelIg,
+})[platform];
 
 export function isConfigured(platform) {
-  return !!(env.bufferApiKey && PLATFORM_CHANNEL_MAP[platform]);
+  return Boolean(env.bufferApiKey && channel(platform) && (platform !== 'INSTAGRAM' || env.bufferImageAssetId));
 }
 
-/**
- * Publish to Buffer via GraphQL API.
- * Returns { externalId, externalUrl } on success.
- * Throws on failure.
- */
+async function graphql(query, variables) {
+  const response = await fetch('https://api.buffer.com', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + env.bufferApiKey, 'Content-Type': 'application/json' },
+    redirect: 'error', body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(12_000),
+  });
+  if (response.status >= 500) throw new TypeError('Buffer delivery not confirmed');
+  if (!response.ok) throw new Error('Buffer HTTP ' + response.status);
+  const result = await response.json();
+  if (result.errors?.length || !result.data) throw new Error('Buffer could not process the request');
+  return result.data;
+}
+
+function outcome(post) {
+  if (!post?.id) throw new TypeError('Buffer delivery not confirmed');
+  if (post.status === 'error') throw new Error('Buffer did not accept this post');
+  return {
+    externalId: post.id,
+    externalUrl: /^https:\/\//.test(post.externalLink) ? post.externalLink : '',
+    queued: post.status !== 'sent',
+  };
+}
+
 export async function publish(post) {
-  if (!isConfigured(post.platform)) {
-    throw new Error(`Buffer not configured for ${post.platform}`);
-  }
-  
-  const channelId = PLATFORM_CHANNEL_MAP[post.platform];
-  const caption = post.captionEn + '\n\n' + post.captionHi;
-  
-  // Instagram requires images
-  const assets = post.imageUrl ? [{ source: post.imageUrl }] : [];
-  if (post.platform === 'INSTAGRAM' && !post.imageUrl) {
-    throw new Error('Instagram posts require an image');
-  }
-  
-  const mutation = `
+  if (!isConfigured(post.platform)) throw new Error('Buffer channel is not connected');
+  const bilingual = post.captionEn + '\n\n' + post.captionHi;
+  const text = post.platform === 'X' || bilingual.length > 2200 ? post.captionEn : bilingual;
+  if (text.length > (post.platform === 'X' ? 280 : 2200)) throw new Error('Caption exceeds platform limit');
+  const instagram = post.platform === 'INSTAGRAM';
+  const input = {
+    channelId: channel(post.platform), schedulingType: 'automatic', mode: env.bufferPostMode || 'shareNow', text,
+    assets: env.bufferImageAssetId ? [{ image: { id: env.bufferImageAssetId } }] : [],
+    ...(instagram ? { metadata: { instagram: { type: 'post', shouldShareToFeed: true } } } : {}),
+  };
+  const { createPost } = await graphql(`
     mutation CreatePost($input: CreatePostInput!) {
       createPost(input: $input) {
-        ... on PostActionSuccess {
-          post {
-            id
-          }
-        }
-        ... on MutationError {
-          message
-        }
+        ... on PostActionSuccess { post { id status externalLink } }
+        ... on MutationError { message }
       }
-    }
-  `;
-  
-  const variables = {
-    input: {
-      text: caption,
-      channelId,
-      schedulingType: 'automatic',
-      mode: env.bufferPostMode || 'shareNow',
-      ...(assets.length && { assets }),
-    },
-  };
-  
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10_000);
-  
-  try {
-    const response = await fetch('https://api.buffer.com/graphql', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${env.bufferApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ query: mutation, variables }),
-      signal: controller.signal,
-    });
-    
-    clearTimeout(timer);
-    
-    if (!response.ok) {
-      throw new Error(`Buffer API responded with ${response.status}`);
-    }
-    
-    const data = await response.json();
-    
-    // Check for top-level GraphQL errors
-    if (data.errors && data.errors.length > 0) {
-      const errorMsg = data.errors.map((e) => e.message).join('; ');
-      throw new Error(`Buffer GraphQL error: ${errorMsg}`);
-    }
-    
-    // Check for MutationError in the response
-    const result = data.data?.createPost;
-    if (!result) {
-      throw new Error('Buffer returned no createPost result');
-    }
-    
-    if (result.message) {
-      // This is a MutationError
-      throw new Error(`Buffer mutation error: ${result.message}`);
-    }
-    
-    if (!result.post?.id) {
-      throw new Error('Buffer returned no post ID');
-    }
-    
-    return {
-      externalId: result.post.id,
-      externalUrl: '', // Buffer doesn't provide direct URLs via API
-    };
-    
-  } catch (error) {
-    clearTimeout(timer);
-    // Redact API key from error messages
-    const sanitized = error.message?.replace(env.bufferApiKey || '', '[KEY_REDACTED]') || 'Unknown error';
-    throw new Error(sanitized);
-  }
+    }`, { input });
+  if (createPost?.message) throw new Error('Buffer rejected the post. Check the channel and media.');
+  return outcome(createPost?.post);
 }
 
-/**
- * Buffer cannot delete live posts on X/FB/IG.
- * This is a no-op; takedown marks TAKEN_DOWN in our DB only.
- */
+export async function readStatus(externalId) {
+  const { post } = await graphql(`
+    query Post($input: PostInput!) {
+      post(input: $input) { id status externalLink }
+    }`, { input: { id: externalId } });
+  if (post?.status === 'error') return { failed: true };
+  return outcome(post);
+}
+
 export async function remove(post) {
-  // No-op: Buffer API doesn't support deletion of published posts
-  return { removed: false, reason: 'Buffer does not support post deletion' };
+  if (!env.bufferApiKey || !post.externalId) return { removed: false };
+  const { deletePost } = await graphql(`
+    mutation DeletePost($input: DeletePostInput!) {
+      deletePost(input: $input) { __typename ... on MutationError { message } }
+    }`, { input: { id: post.externalId } });
+  return { removed: deletePost?.__typename === 'DeletePostSuccess' };
 }

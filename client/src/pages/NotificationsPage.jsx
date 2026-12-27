@@ -26,7 +26,7 @@ function deepLink(n) {
   if (n.type === 'HELPER_NEW_CONNECT') return '/local/dashboard?tab=contacts';
   if (n.type === 'HELPER_NEW_REVIEW') return '/local/dashboard?tab=reviews';
   if (n.type === 'BOOKING_CREATED') return '/local/dashboard?tab=bookings';
-  if (n.type === 'BOOKING_UPDATED') return '/my-activity?tab=bookings';
+  if (n.type === 'BOOKING_UPDATED') return n.payload?.forProvider ? '/local/dashboard?tab=bookings' : '/my-activity?tab=bookings';
   if (n.type === 'HELPER_VERIFIED' || n.type === 'HELPER_REJECTED' || n.type === 'HELPER_REVERIFICATION_REQUIRED' || n.type === 'HELPER_AUTO_HIDDEN' || n.type === 'HELPER_UNHIDDEN') {
     return '/local/dashboard?tab=profile';
   }
@@ -112,8 +112,8 @@ export default function NotificationsPage() {
   return (
     <div className="mx-auto max-w-2xl px-4 py-8">
       <div className="flex items-center justify-between gap-3">
-        <h1 className="flex items-center gap-2 text-3xl font-bold text-slate-900">
-          <Bell className="h-7 w-7 text-blue-600" aria-hidden="true" />
+        <h1 className="section-title flex items-center gap-2">
+          <Bell className="h-7 w-7 text-primary" aria-hidden="true" />
           {t('notifications.title')}
           {unreadCount > 0 && (
             <span className="rounded-full bg-red-600 px-2 py-0.5 text-xs font-bold text-white" aria-hidden="true">

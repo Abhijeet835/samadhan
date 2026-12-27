@@ -21,7 +21,7 @@ export default function ResolutionCard({ issue, viewer, onReload }) {
   const { t, i18n } = useTranslation();
   const res = issue.resolution;
   const hasResolution = !!(res?.organizationName && (issue.status === 'RESOLVED' || issue.status === 'CLOSED'));
-  const canEdit = (viewer.isAdmin || viewer.isReporter) && !['REJECTED', 'CLOSED'].includes(issue.status);
+  const canEdit = (viewer.isAdmin || viewer.isReporter) && !['REJECTED', 'CLOSED', 'RESOLVED'].includes(issue.status);
 
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -36,6 +36,8 @@ export default function ResolutionCard({ issue, viewer, onReload }) {
     badgeText: res?.promotion?.badgeText || '',
     websiteUrl: res?.promotion?.websiteUrl || '',
   });
+
+  if (!canEdit && !hasResolution) return null;
 
   async function submit(e) {
     e.preventDefault();
@@ -89,7 +91,7 @@ export default function ResolutionCard({ issue, viewer, onReload }) {
                 <select
                   className="field-input"
                   value={form.solverType}
-                  onChange={(e) => setForm({ ...form, solverType: e.target.value, promoteEnabled: ['NGO', 'PRIVATE_ORG'].includes(e.target.value) })}
+                  onChange={(e) => setForm({ ...form, solverType: e.target.value, promoteEnabled: false })}
                 >
                   {SOLVER_TYPES.map((st) => (
                     <option key={st} value={st}>{t(`resolution.solverTypes.${st}`)}</option>
@@ -136,7 +138,7 @@ export default function ResolutionCard({ issue, viewer, onReload }) {
                 onChange={(e) => setForm({ ...form, impactSummary: e.target.value })}
               />
             </div>
-            {(form.solverType === 'NGO' || form.solverType === 'PRIVATE_ORG') && (
+            {viewer.isAdmin && (form.solverType === 'NGO' || form.solverType === 'PRIVATE_ORG') && (
               <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/50 p-3">
                 <label className="flex items-center gap-2 text-xs font-semibold text-amber-900">
                   <input

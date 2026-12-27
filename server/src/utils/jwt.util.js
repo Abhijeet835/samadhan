@@ -7,7 +7,7 @@ import { env } from '../config/env.js';
  * @returns {string} JWT token
  */
 export function generateAccessToken(payload) {
-  return jwt.sign(payload, env.jwtSecret, {
+  return jwt.sign({ ...payload, purpose: 'access' }, env.jwtSecret, {
     expiresIn: env.jwtExpiresIn,
   });
 }
@@ -18,7 +18,7 @@ export function generateAccessToken(payload) {
  * @returns {string} JWT token
  */
 export function generateRefreshToken(payload) {
-  return jwt.sign(payload, env.jwtSecret, {
+  return jwt.sign({ ...payload, purpose: 'refresh' }, env.jwtSecret, {
     expiresIn: '30d',
   });
 }
@@ -29,9 +29,11 @@ export function generateRefreshToken(payload) {
  * @returns {Object} Decoded payload
  * @throws {Error} If token is invalid or expired
  */
-export function verifyToken(token) {
+export function verifyToken(token, purpose = 'access') {
   try {
-    return jwt.verify(token, env.jwtSecret);
+    const decoded = jwt.verify(token, env.jwtSecret, { algorithms: ['HS256'] });
+    if (decoded.purpose !== purpose || !decoded.userId) throw new Error('Invalid token');
+    return decoded;
   } catch (error) {
     if (error.name === 'TokenExpiredError') {
       throw new Error('Token expired');
@@ -57,7 +59,7 @@ export function normalizeRole(role) {
 export function createTokenPayload(user) {
   return {
     userId: user._id.toString(),
-    email: user.email,
+    version: user.sessionVersion ?? 0,
     role: normalizeRole(user.role),
   };
 }

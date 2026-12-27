@@ -39,7 +39,10 @@ import WalletTxn from '../wallet/walletTxn.model.js';
 import { chargeWallet, ensureDefaultSettings, ensureWallet } from '../wallet/wallet.service.js';
 import Issue from '../issues/issue.model.js';
 import IssueUpdate from '../issues/issueUpdate.model.js';
-import { transitionIssue } from '../issues/issue.service.js';
+import { queueReviewedCampaign } from './campaign.service.js';
+import { dismissIssueFlags } from '../admin/admin.service.js';
+import SocialPost from '../social/socialPost.model.js';
+import { flagIssue, transitionIssue } from '../issues/issue.service.js';
 import Authority from '../authorities/authority.model.js';
 import { matchAuthority, normaliseCity } from '../authorities/authority.service.js';
 import DispatchLog from '../dispatch/dispatchLog.model.js';
@@ -119,10 +122,16 @@ const setThresholds = async (tier1Paise, tier2Paise) => {
   await Settings.updateOne({ key: 'tier2Paise' }, { $set: { value: tier2Paise } });
 };
 
-const fundTo = async (issueId, fundPaise) => {
+const approve = async issueId => {
+  const actor = await makeUser({ role: 'ADMIN' });
+  return transitionIssue(issueId, 'ACKNOWLEDGED', { userId: actor._id, role: 'ADMIN' });
+};
+
+const supported = { thresholdTarget: 2, supporterCount: 2, explosionTriggered: true };
+const fundTo = async (issueId, fundPaise, extra = {}) => {
   await Issue.collection.updateOne(
     { _id: new mongoose.Types.ObjectId(issueId) },
-    { $set: { fundPaise } },
+    { $set: { fundPaise, ...extra } },
   );
 };
 
@@ -133,7 +142,7 @@ const makeAuthority = (overrides = {}) =>
     department: 'Roads & Infrastructure',
     categories: ['ROAD'],
     cityKeys: ['bengaluru'],
-    email: `dept.${Math.random().toString(36).slice(2)}@example.org`,
+    email: `dept.${Math.random().toString(36).slice(2)}@civic.test`,
     ...overrides,
   });
 
@@ -150,6 +159,9 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  testEnv.telegramBotToken = '';
+  testEnv.telegramChatId = '';
+  testEnv.enableLiveOutreach = true;
   testEnv.smtpHost = '';
   testEnv.dispatchOverrideTo = '';
   testEnv.n8nWebhookUrl = '';
@@ -211,7 +223,7 @@ describe('Tier engine — claims and races', () => {
     const user = await makeFundedCitizen();
     const issue = await reportIssue(user, issueBody());
     await fundTo(issue._id, 60000);
-    await transitionIssue(issue._id, 'REJECTED', { userId: admin._id.toString(), role: 'ADMIN' }, 'spam');
+    await transitionIssue(issue._id, 'REJECTED', { userId: admin._id.toString(), role: 'ADMIN' }, 'Spam report received');
 
     const { claimedTiers, done } = await checkTiers(issue._id);
     await done;
@@ -248,10 +260,10 @@ describe('Tier engine — claims and races', () => {
     expect(await DispatchLog.countDocuments({ issueId: issue._id, tier: 2, channel: 'EMAIL' })).toBe(1);
   });
 
-  it('end-to-end: low thresholds + 10 concurrent supporters → each tier claimed once, ledger exact', async () => {
-    await setThresholds(1000, 1500);
+  it('end-to-end: 10 concurrent supporters → target claimed once without spending or external delivery', async () => {
+    await Settings.updateOne({ key: 'smallIssueThreshold' }, { $set: { value: 5 } });
     const reporter = await makeFundedCitizen();
-    const issue = await reportIssue(reporter, issueBody());
+    const issue = await reportIssue(reporter, issueBody({ importance: 'SMALL' }));
     await makeAuthority({ categories: ['STREETLIGHT'], cityKeys: ['bengaluru'] });
     const supporters = await Promise.all(Array.from({ length: 10 }, () => makeFundedCitizen()));
 
@@ -262,15 +274,14 @@ describe('Tier engine — claims and races', () => {
 
     const unlocked = results.flatMap((r) => r.body.data.tierUnlocked);
     expect(unlocked.filter((t) => t === 1)).toHaveLength(1);
-    expect(unlocked.filter((t) => t === 2)).toHaveLength(1);
-
+    expect(unlocked.filter((t) => t === 2)).toHaveLength(0);
     const updated = await Issue.findById(issue._id);
-    expect(updated.fundPaise).toBe(500 + 10 * 100);
+    expect(updated.fundPaise).toBe(0);
     expect(updated.supporterCount).toBe(11);
-    expect(updated.tiersReached.sort()).toEqual([1, 2]);
-    expect(await DispatchLog.countDocuments({ issueId: issue._id, tier: 2, channel: 'EMAIL' })).toBe(1);
-    expect(await AuditLog.countDocuments({ issueId: issue._id, tier: 1 })).toBe(1);
-    expect(await AuditLog.countDocuments({ issueId: issue._id, tier: 2 })).toBe(1);
+    expect(updated.tiersReached).toEqual([1]);
+    expect(await DispatchLog.countDocuments({ issueId: issue._id })).toBe(0);
+    expect(await AuditLog.countDocuments({ issueId: issue._id, action: 'EXPLOSION_TRIGGERED' })).toBe(1);
+    await Settings.updateOne({ key: 'smallIssueThreshold' }, { $set: { value: 25 } });
 
     for (const u of [reporter, ...supporters]) {
       const sum = await WalletTxn.aggregate([
@@ -284,9 +295,24 @@ describe('Tier engine — claims and races', () => {
 });
 
 describe('Dispatch isolation and retry', () => {
+  it('never sends on the strength of a retired payment threshold', async () => {
+    testEnv.smtpHost = 'smtp.test.local';
+    const sendMail = vi.fn();
+    setTransportFactory(() => ({ sendMail }));
+    const issue = await reportIssue(await makeFundedCitizen(), issueBody({ category: 'ROAD' }));
+    await makeAuthority({ categories: ['ROAD'], cityKeys: ['bengaluru'] });
+    await approve(issue._id);
+    await fundTo(issue._id, 50000);
+    await (await checkTiers(issue._id)).done;
+    const log = await DispatchLog.findOne({ issueId: issue._id, channel: 'EMAIL' });
+    expect(log.status).toBe('SIMULATED');
+    expect(log.reason).toBe('TARGET_PENDING');
+    expect(sendMail).not.toHaveBeenCalled();
+  });
+
   it('transport throws → payment untouched, tier claimed, EMAIL FAILED; retry → SENT; retry SENT → 409', async () => {
     testEnv.smtpHost = 'smtp.test.local';
-    const sendMail = vi.fn().mockRejectedValue(new Error('SMTP connection refused'));
+    const sendMail = vi.fn().mockRejectedValue(Object.assign(new Error('SMTP connection refused'), { code: 'ECONNECTION' }));
     setTransportFactory(() => ({ sendMail }));
 
     const reporter = await makeFundedCitizen();
@@ -296,14 +322,18 @@ describe('Dispatch isolation and retry', () => {
     await setThresholds(500, 600);
 
     const res = await supportReq(supporter, issue._id);
-    expect(res.status).toBe(201); // payment committed despite SMTP failure
-    expect(res.body.data.tierUnlocked).toContain(2);
+    expect(res.status).toBe(201); // support recorded independently of SMTP
+    await approve(issue._id);
+    await fundTo(issue._id, 600, supported); // pre-upgrade funded record
+    const check = await checkTiers(issue._id);
+    await check.done;
+    expect(check.claimedTiers).toContain(2);
     await new Promise((r) => setTimeout(r, 200));
 
-    expect((await Wallet.findOne({ userId: supporter._id })).balancePaise).toBe(14900);
+    expect((await Wallet.findOne({ userId: supporter._id })).balancePaise).toBe(15000);
     const emailRow = await DispatchLog.findOne({ issueId: issue._id, tier: 2, channel: 'EMAIL' });
     expect(emailRow.status).toBe('FAILED');
-    expect(emailRow.lastError).toContain('SMTP connection refused');
+    expect(emailRow.reason).toBe('SMTP_REJECTED');
     expect((await Issue.findById(issue._id)).tiersReached).toContain(2);
 
     sendMail.mockResolvedValue({ messageId: 'ok-1' });
@@ -314,6 +344,20 @@ describe('Dispatch isolation and retry', () => {
     await expect(retryDispatch(emailRow._id)).rejects.toMatchObject({ code: 'DISPATCH_NOT_RETRYABLE' });
   });
 
+  it('does not automatically retry after the SMTP reply is lost', async () => {
+    testEnv.smtpHost = 'smtp.test.local';
+    const sendMail = vi.fn().mockRejectedValue(Object.assign(new Error('Connection interrupted after DATA'), { code: 'ETIMEDOUT' }));
+    setTransportFactory(() => ({ sendMail }));
+    const issue = await reportIssue(await makeFundedCitizen(), issueBody());
+    const authority = await makeAuthority();
+    await approve(issue._id);
+    await Issue.updateOne({ _id: issue._id }, { $set: { explosionTriggered: true, supporterCount: 4, thresholdTarget: 4, tier: 2, authorityId: authority._id } });
+    const row = await ensureDispatchRow({ issueId: issue._id, tier: 2, channel: 'EMAIL', authorityId: authority._id });
+    expect((await runDispatchRow(row._id)).status).toBe('UNCERTAIN');
+    await expect(retryDispatch(row._id)).rejects.toMatchObject({ code: 'DISPATCH_NOT_RETRYABLE' });
+    expect(sendMail).toHaveBeenCalledTimes(1);
+  });
+
   it('two concurrent retries → exactly one send', async () => {
     testEnv.smtpHost = 'smtp.test.local';
     const sendMail = vi.fn().mockResolvedValue({ messageId: 'once' });
@@ -322,6 +366,8 @@ describe('Dispatch isolation and retry', () => {
     const user = await makeFundedCitizen();
     const issue = await reportIssue(user, issueBody());
     const authority = await makeAuthority();
+    await approve(issue._id);
+    await Issue.updateOne({ _id: issue._id }, { $set: { ...supported, fundPaise: 50000, tier: 2, authorityId: authority._id } });
     const row = await ensureDispatchRow({ issueId: issue._id, tier: 2, channel: 'EMAIL', authorityId: authority._id });
     await DispatchLog.updateOne({ _id: row._id }, { $set: { status: 'FAILED', lastError: 'x' } });
 
@@ -332,7 +378,7 @@ describe('Dispatch isolation and retry', () => {
     expect((await DispatchLog.findById(row._id)).status).toBe('SENT');
   });
 
-  it('n8n URL empty → SKIPPED; n8n failure → FAILED but payment untouched', async () => {
+  it('n8n URL empty → SKIPPED; n8n HTTP 500 leaves delivery unconfirmed and the transaction intact', async () => {
     const user = await makeFundedCitizen();
     const issue = await reportIssue(user, issueBody());
     await fundTo(issue._id, 20000);
@@ -344,11 +390,13 @@ describe('Dispatch isolation and retry', () => {
     testEnv.n8nWebhookUrl = 'https://n8n.test/hook';
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }));
     const issue2 = await reportIssue(user, issueBody());
-    await fundTo(issue2._id, 20000);
+    await approve(issue2._id);
+    await fundTo(issue2._id, 20000, supported);
     const second = await checkTiers(issue2._id);
     await second.done;
     const row2 = await DispatchLog.findOne({ issueId: issue2._id, tier: 1, channel: 'N8N_WEBHOOK' });
-    expect(row2.status).toBe('FAILED');
+    expect(row2.status).toBe('UNCERTAIN');
+    await expect(retryDispatch(row2._id)).rejects.toMatchObject({ code: 'DISPATCH_NOT_RETRYABLE' });
     expect(row2.lastError).toContain('500');
     expect((await Issue.findById(issue2._id)).tiersReached).toEqual([1]);
   });
@@ -374,7 +422,7 @@ describe('Runner rules and sweep', () => {
     const failed = await ensureDispatchRow({ issueId: issue._id, tier: 2, channel: 'EMAIL' });
     await DispatchLog.updateOne({ _id: failed._id }, { $set: { status: 'FAILED' } });
 
-    await transitionIssue(issue._id, 'REJECTED', { userId: admin._id.toString(), role: 'ADMIN' }, 'spam');
+    await transitionIssue(issue._id, 'REJECTED', { userId: admin._id.toString(), role: 'ADMIN' }, 'Spam report received');
 
     expect((await DispatchLog.findById(pending._id)).status).toBe('CANCELLED');
     expect((await DispatchLog.findById(failed._id)).status).toBe('CANCELLED');
@@ -485,7 +533,7 @@ describe('Email content rules', () => {
     expect(row.bodyText).toContain('NOT an official government portal');
     expect(row.bodyHtml).toContain('<table');
     expect(row.to).toBeTruthy();
-    expect(row.sentAt).toBeTruthy();
+    expect(row.sentAt).toBeNull();
   });
 
   it('DISPATCH_OVERRIDE_TO redirects the send and records the intended recipient', async () => {
@@ -497,7 +545,8 @@ describe('Email content rules', () => {
     const user = await makeFundedCitizen();
     const issue = await reportIssue(user, issueBody({ category: 'ROAD' }));
     const authority = await makeAuthority({ categories: ['ROAD'], cityKeys: ['bengaluru'] });
-    await fundTo(issue._id, 50000);
+    await approve(issue._id);
+    await fundTo(issue._id, 50000, supported);
     const { done } = await checkTiers(issue._id);
     await done;
 
@@ -506,7 +555,8 @@ describe('Email content rules', () => {
     expect(args.to).toBe('safe@test.local');
     expect(args.subject).toContain(`[TEST → ${authority.email}]`);
     const row = await DispatchLog.findOne({ issueId: issue._id, tier: 2, channel: 'EMAIL' });
-    expect(row.status).toBe('SENT');
+    expect(row.status).toBe('SIMULATED');
+    expect(row.reason).toBe('OVERRIDE');
     expect(row.to).toBe(authority.email);
   });
 });
@@ -566,12 +616,12 @@ describe('Lifecycle cron and SYSTEM actor', () => {
 
     const fromAck = await reportIssue(reporter, issueBody());
     await transitionIssue(fromAck._id, 'ACKNOWLEDGED', actor);
-    await transitionIssue(fromAck._id, 'REJECTED', actor, 'spam');
+    await transitionIssue(fromAck._id, 'REJECTED', actor, 'Spam report received');
     expect((await Issue.findById(fromAck._id)).status).toBe('REJECTED');
 
     const fromInProgress = await reportIssue(reporter, issueBody());
     await transitionIssue(fromInProgress._id, 'IN_PROGRESS', actor);
-    await transitionIssue(fromInProgress._id, 'REJECTED', actor, 'spam');
+    await transitionIssue(fromInProgress._id, 'REJECTED', actor, 'Spam report received');
     expect((await Issue.findById(fromInProgress._id)).status).toBe('REJECTED');
 
     const resolved = await reportIssue(reporter, issueBody());
@@ -632,5 +682,92 @@ describe('Admin HTTP security and public privacy', () => {
     }
     expect(raw).not.toContain('bodyText');
     expect(res.body.data.escalation.subject).toBeUndefined();
+  });
+});
+
+describe('Reviewed community outreach', () => {
+  const settled = async issueId => vi.waitFor(async () => {
+    const row = await Issue.findById(issueId).select('+campaignDueAt +campaignPreparedAt').lean();
+    expect(row.campaignPreparedAt).toBeTruthy();
+    expect(row.campaignDueAt).toBeUndefined();
+  }, { timeout: 8000, interval: 40 });
+
+  async function setup() {
+    Object.assign(testEnv, {
+      smtpHost: 'smtp.test', telegramBotToken: 'bot-token', telegramChatId: '@civic_test',
+      publicShareBaseUrl: 'https://samadhan.test',
+    });
+    const send = vi.fn().mockResolvedValue({ messageId: 'abc' });
+    setTransportFactory(() => ({ sendMail: send }));
+    const fetchStub = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true, result: { message_id: 11 } }) });
+    vi.stubGlobal('fetch', fetchStub);
+    await Settings.updateOne({ key: 'smallIssueThreshold' }, { $set: { value: 2 } });
+    await Settings.updateOne({ key: 'socialPublishMode' }, { $set: { value: 'AUTO' } });
+    const agency = await makeAuthority();
+    const admin = await makeUser({ role: 'ADMIN' });
+    const reporter = await makeUser();
+    const report = await reportIssue(reporter, issueBody({ category: 'ROAD', importance: 'SMALL' }));
+    const id = report._id;
+    const vote = async () => { expect((await supportReq(await makeUser(), id)).status).toBe(201); };
+    return { agency, send, fetchStub, id, vote, actor: { userId: admin._id, role: 'ADMIN' } };
+  }
+
+  it.each([true, false])('sends once with approval first = %s, including concurrent rechecks', async first => {
+    const { id, vote, send, fetchStub, agency } = await setup();
+    if (first) await approve(id);
+    else { await vote(); await settled(id); }
+    expect(send).not.toHaveBeenCalled();
+    expect(fetchStub).not.toHaveBeenCalled();
+    if (first) await vote();
+    else await approve(id);
+    await settled(id);
+    await Promise.all(Array.from({ length: 4 }, () => queueReviewedCampaign(id)));
+    await settled(id);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0].to).toBe(agency.email);
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+    expect((await SocialPost.findOne({ issueId: id, platform: 'TELEGRAM' })).status).toBe('POSTED');
+    expect(await DispatchLog.countDocuments({ issueId: id, channel: 'EMAIL', status: 'SENT' })).toBe(1);
+    expect(await AuditLog.countDocuments({ issueId: id, action: 'TIER_CLAIMED', tier: 2 })).toBe(1);
+  });
+
+  it('waits for flag dismissal, honors REVIEW mode and does not send an unconfigured channel', async () => {
+    const { id, vote, send, fetchStub, actor } = await setup();
+    await Settings.updateOne({ key: 'socialPublishMode' }, { $set: { value: 'REVIEW' } });
+    await flagIssue({ issueId: id, userId: (await makeUser())._id, reason: 'DUPLICATE' });
+    await approve(id);
+    await vote();
+    await settled(id);
+    expect(send).not.toHaveBeenCalled();
+    expect(fetchStub).not.toHaveBeenCalled();
+    await dismissIssueFlags(id, actor);
+    await settled(id);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect(await SocialPost.countDocuments({ issueId: id, status: 'GENERATED' })).toBe(6);
+  });
+
+  it('keeps demo issues in preview even after the live switch is enabled', async () => {
+    const { id, send, fetchStub, vote } = await setup();
+    await Issue.updateOne({ _id: id }, { $set: { outreachDemo: true } });
+    await approve(id);
+    await vote();
+    await settled(id);
+    expect(send).not.toHaveBeenCalled();
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect((await DispatchLog.findOne({ issueId: id })).status).toBe('SIMULATED');
+  });
+
+  it('claims a pending mail once across concurrent workers and leaves ambiguous results for review', async () => {
+    const { id, send, agency } = await setup();
+    await approve(id);
+    await Issue.updateOne({ _id: id }, { $set: { explosionTriggered: true, supporterCount: 2, authorityId: agency._id } });
+    const row = await ensureDispatchRow({ issueId: id, tier: 2, channel: 'EMAIL', authorityId: agency._id });
+    await Promise.all(Array.from({ length: 12 }, () => runDispatchRow(row._id)));
+    expect(send).toHaveBeenCalledTimes(1);
+    await DispatchLog.collection.updateOne({ _id: row._id }, { $set: { status: 'SENDING', updatedAt: new Date(Date.now() - 660000) } });
+    await runDispatchSweepOnce();
+    expect((await DispatchLog.findById(row._id)).status).toBe('UNCERTAIN');
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });

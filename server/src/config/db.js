@@ -24,16 +24,13 @@ const attachConnectionListeners = () => {
   });
 
   mongoose.connection.on('error', (error) => {
-    console.error(`[db] MongoDB connection error: ${error.message}`);
+    console.error(`[db] MongoDB connection error: ${error.name}`);
   });
 };
 
 export const getDbState = () => READY_STATES[mongoose.connection.readyState] ?? 'disconnected';
 
-/**
- * Connect to MongoDB Atlas. A missing or unreachable URI must never prevent the
- * API from booting — /api/health stays available for frontend health testing.
- */
+// The caller decides whether a missing connection should prevent startup.
 export async function connectDB() {
   attachConnectionListeners();
 
@@ -53,8 +50,7 @@ export async function connectDB() {
     console.log(`[db] MongoDB connected → ${host}/${name}`);
     return connection;
   } catch (error) {
-    console.error(`[db] MongoDB connection failed: ${error.message}`);
-    console.error('[db] API will keep running. Fix MONGO_URI and restart. Health will report db: "disconnected".');
+    console.error(`[db] MongoDB connection failed: ${error.name}`);
     return null;
   }
 }
@@ -66,6 +62,6 @@ export async function disconnectDB() {
     await mongoose.disconnect();
     console.log('[db] MongoDB connection closed.');
   } catch (error) {
-    console.error(`[db] Error while closing MongoDB connection: ${error.message}`);
+    console.error(`[db] Error while closing MongoDB connection: ${error.name}`);
   }
 }

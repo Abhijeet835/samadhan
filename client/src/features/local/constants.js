@@ -44,19 +44,21 @@ const LOCATION_KEY = 'samadhan_local_location';
 
 export function loadLocalLocation() {
   try {
-    const raw = localStorage.getItem(LOCATION_KEY);
-    return raw ? JSON.parse(raw) : null;
+    const saved = JSON.parse(sessionStorage.getItem(LOCATION_KEY) || 'null');
+    return Number.isFinite(saved?.lat) && Number.isFinite(saved?.lng) &&
+      Math.abs(saved.lat) <= 90 && Math.abs(saved.lng) <= 180 ? saved : null;
   } catch {
     return null;
   }
 }
 
 export function saveLocalLocation(location) {
-  localStorage.setItem(LOCATION_KEY, JSON.stringify(location));
+  try { sessionStorage.setItem(LOCATION_KEY, JSON.stringify(location)); } catch { /* Session-only fallback. */ }
 }
 
 export function clearLocalLocation() {
-  localStorage.removeItem(LOCATION_KEY);
+  try {
+    sessionStorage.removeItem(LOCATION_KEY);
+    localStorage.removeItem(LOCATION_KEY);
+  } catch { /* Storage is optional. */ }
 }
-
-export const MODE_KEY = 'samadhan_mode';

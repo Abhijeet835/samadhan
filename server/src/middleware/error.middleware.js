@@ -1,6 +1,5 @@
 import { ZodError } from 'zod';
 
-import { isProduction } from '../config/env.js';
 import { ApiError, sendError } from '../utils/apiResponse.js';
 
 const formatZodIssues = (error) =>
@@ -38,6 +37,15 @@ export function errorHandler(error, req, res, next) {
     code = error.code;
     message = error.message;
     details = error.details;
+  } else if (error?.name === 'MulterError') {
+    const tooLarge = error.code === 'LIMIT_FILE_SIZE';
+    statusCode = tooLarge ? 413 : 400;
+    code = tooLarge ? 'IMAGE_TOO_LARGE' : 'INVALID_IMAGE_TYPE';
+    message = tooLarge ? 'Photos must be 5 MB or smaller.' : 'Select one image per upload.';
+  } else if (error?.type === 'entity.too.large') {
+    statusCode = 413;
+    code = 'REQUEST_TOO_LARGE';
+    message = 'Request too large.';
   } else if (error?.type === 'entity.parse.failed') {
     statusCode = 400;
     code = 'INVALID_JSON';
@@ -54,13 +62,12 @@ export function errorHandler(error, req, res, next) {
     message = `Invalid value for "${error.path}".`;
   } else if (error?.code === 11000) {
     statusCode = 409;
-    code = 'DUPLICATE_KEY';
+    code = error.keyPattern?.phone ? 'PHONE_EXISTS' : error.keyPattern?.email ? 'EMAIL_EXISTS' : 'DUPLICATE_KEY';
     message = 'A record with these details already exists.';
   }
 
-  if (statusCode >= 500 || !isProduction) {
-    console.error(`[error] ${req.method} ${req.originalUrl} → ${statusCode} ${code}`);
-    console.error(error);
+  if (statusCode >= 500) {
+    console.error('[api]', req.method, req.path, statusCode, code, error.name);
   }
 
   return sendError(res, { statusCode, code, message, details });

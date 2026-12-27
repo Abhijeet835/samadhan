@@ -35,11 +35,37 @@ function trackEnd() {
 }
 
 let refreshPromise = null;
+let refreshingKey = null;
+
+function signOutIfCurrent(key) {
+  if (localStorage.getItem('refreshToken') !== key) return;
+  localStorage.removeItem('accessToken');
+  localStorage.removeItem('refreshToken');
+  emit('samadhan:auth-expired');
+}
+
+function refreshSession(key) {
+  if (refreshPromise && refreshingKey === key) return refreshPromise;
+  refreshingKey = key;
+  refreshPromise = axios.post(BASE_URL + '/auth/refresh', null, {
+    timeout: 15000, headers: { Authorization: 'Bearer ' + key },
+  }).then(({ data }) => {
+    if (localStorage.getItem('refreshToken') !== key) return null;
+    const tokens = data.data;
+    if (!tokens?.accessToken || !tokens.refreshToken) return null;
+    localStorage.setItem('refreshToken', tokens.refreshToken);
+    localStorage.setItem('accessToken', tokens.accessToken);
+    return tokens.accessToken;
+  }).finally(() => {
+    if (refreshingKey === key) refreshPromise = refreshingKey = null;
+  });
+  return refreshPromise;
+}
 
 api.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('accessToken');
-    if (token && !config.headers.Authorization) {
+    if (token && !config.headers.Authorization && !/\/auth\/(login|register|password\/)/.test(config.url)) {
       config.headers.Authorization = `Bearer ${token}`;
     }
     trackStart();
@@ -57,37 +83,25 @@ api.interceptors.response.use(
     trackEnd();
     const original = error.config;
     const status = error.response?.status;
-    const isRefreshCall = original?.url?.includes('/auth/refresh');
-    const isAuthAttempt = original?.url?.includes('/auth/login') || original?.url?.includes('/auth/register');
-
-    if (status === 401 && original && !original._retry && !isRefreshCall && !isAuthAttempt) {
-      const refreshToken = localStorage.getItem('refreshToken');
-      if (refreshToken) {
+    const current = localStorage.getItem('refreshToken');
+    const access = localStorage.getItem('accessToken');
+    const auth = original?.headers?.Authorization;
+    if (auth && access && auth === 'Bearer ' + access) {
+      if (status === 403 && error.response?.data?.error?.code === 'ACCOUNT_DISABLED') signOutIfCurrent(current);
+      if (status === 401 && current && !original._retry) {
         original._retry = true;
         try {
-          if (!refreshPromise) {
-            refreshPromise = axios
-              .post(`${BASE_URL}/auth/refresh`, null, {
-                headers: { Authorization: `Bearer ${refreshToken}` },
-              })
-              .then((res) => res.data?.data ?? res.data)
-              .finally(() => { refreshPromise = null; });
-          }
-          const refreshed = await refreshPromise;
-          if (refreshed?.accessToken && refreshed?.refreshToken) {
-            localStorage.setItem('accessToken', refreshed.accessToken);
-            localStorage.setItem('refreshToken', refreshed.refreshToken);
-            original.headers.Authorization = `Bearer ${refreshed.accessToken}`;
+          const refreshed = await refreshSession(current);
+          if (refreshed) {
+            original.headers.Authorization = 'Bearer ' + refreshed;
             return api(original);
           }
-        } catch {
-          localStorage.removeItem('accessToken');
-          localStorage.removeItem('refreshToken');
-          emit('samadhan:auth-expired');
+        } catch (failure) {
+          if ([401, 403, 404].includes(failure.response?.status)) signOutIfCurrent(current);
+          return Promise.reject(failure);
         }
       }
     }
-
     return Promise.reject(error);
   },
 );

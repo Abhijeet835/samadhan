@@ -29,11 +29,15 @@ const notificationSchema = new mongoose.Schema(
     // Small PII-free object: ids, public title ≤120, status/tier, amounts in paise.
     payload: { type: mongoose.Schema.Types.Mixed, default: {} },
     dedupeKey: { type: String, default: null },
+    emailState: { type: String, enum: ['QUEUED', 'SENDING', 'SENT', 'SKIPPED', 'FAILED', 'UNCERTAIN'], select: false },
+    emailDueAt: { type: Date, select: false },
+    emailAttempts: { type: Number, select: false },
     readAt: { type: Date, default: null },
   },
   { timestamps: { createdAt: true, updatedAt: false } },
 );
 
+notificationSchema.index({ emailState: 1, emailDueAt: 1 }, { sparse: true });
 notificationSchema.index({ userId: 1, readAt: 1, createdAt: -1 });
 notificationSchema.index(
   { userId: 1, dedupeKey: 1 },

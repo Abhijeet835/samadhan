@@ -40,6 +40,9 @@ export async function authenticate(req, res, next) {
         .status(403)
         .json(apiError('ACCOUNT_DISABLED', 'Account has been disabled'));
     }
+    if (decoded.version !== user.sessionVersion) {
+      return res.status(401).json(apiError('INVALID_TOKEN', 'Please sign in again'));
+    }
 
     // Attach user to request object
     req.user = {
@@ -76,7 +79,7 @@ export async function optionalAuth(req, res, next) {
       const decoded = verifyToken(token);
       const user = await User.findById(decoded.userId);
 
-      if (user && user.isActive) {
+      if (user && user.isActive && decoded.version === user.sessionVersion) {
         req.user = {
           userId: user._id.toString(),
           email: user.email,

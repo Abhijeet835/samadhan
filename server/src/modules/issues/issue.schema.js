@@ -13,35 +13,32 @@ const categoryField = z
   .enum(ALL_ACCEPTED_ISSUE_CATEGORIES)
   .transform(normalizeIssueCategory);
 
+export const assistSchema = z.object({
+  title: z.string().trim().max(150).default(''),
+  description: z.string().trim().min(20).max(2000),
+  language: z.enum(['en', 'hi']).default('en'),
+});
+
 export const createIssueSchema = z.object({
-  title: z.string().min(5, 'Title must be at least 5 characters').max(150).trim(),
-  description: z.string().min(20, 'Description must be at least 20 characters').max(2000).trim(),
+  title: z.string().trim().min(5, 'Title must be at least 5 characters').max(150),
+  description: z.string().trim().min(20, 'Description must be at least 20 characters').max(2000),
   language: z.enum(['en', 'hi']).optional(),
   issueLang: z.enum(['en', 'hi']).optional(),
-  titleHi: z.string().min(5).max(150).trim().optional(),
-  descriptionHi: z.string().min(20).max(2000).trim().optional(),
+  titleHi: z.string().trim().min(5).max(150).optional(),
+  descriptionHi: z.string().trim().min(20).max(2000).optional(),
   category: categoryField,
-  issueType: z.enum(ISSUE_TYPES).optional().default('SOCIAL_EXPLOSION'),
+  issueType: z.literal('SOCIAL_EXPLOSION').default('SOCIAL_EXPLOSION'),
   importance: z.enum(IMPORTANCE_LEVELS).optional().default('MEDIUM'),
-  fundingGoalPaise: z.coerce.number().int().min(0).max(50000000).optional().default(0),
-  responsibleParty: z
-    .object({
-      type: z.enum(['GOVERNMENT', 'NGO', 'PRIVATE_ORG', 'INDIVIDUAL', 'NONE']).optional().default('NONE'),
-      name: z.string().max(140).trim().optional().default(''),
-      nameHi: z.string().max(140).trim().optional(),
-      contactRole: z.string().max(100).trim().optional().default(''),
-      note: z.string().max(300).trim().optional().default(''),
-    })
-    .optional(),
-  photos: z.array(z.string().url('Photo must be a valid URL')).max(3).optional().default([]),
+  fundingGoalPaise: z.literal(0).optional(),
+  photos: z.array(z.url({ protocol: /^https$/ }).max(1200)).max(3).optional().default([]),
   location: z.object({
     coordinates: z
       .tuple([
-        z.number().min(-180).max(180),
-        z.number().min(-90).max(90),
+        z.number().min(68).max(98),
+        z.number().min(6).max(38),
       ])
       .describe('[longitude, latitude]'),
-    country: z.string().max(60).optional().default('India'),
+    country: z.literal('India').default('India'),
     address: z.string().max(300).optional().default(''),
     addressHi: z.string().max(300).optional(),
     city: z.string().max(100).optional().default(''),
@@ -49,7 +46,7 @@ export const createIssueSchema = z.object({
     state: z.string().max(100).optional().default('').transform(normalizeIndianState),
     pincode: z.string().regex(/^\d{6}$/, 'Pincode must be 6 digits').optional().or(z.literal('')).default(''),
   }),
-  idempotencyKey: z.string().min(8).max(100).trim(),
+  idempotencyKey: z.string().trim().min(8).max(100),
   force: z.boolean().optional().default(false),
 });
 
@@ -76,30 +73,16 @@ export const transitionIssueSchema = z.object({
 
 export const resolveIssueSchema = z.object({
   solverType: z.enum(SOLVER_TYPES),
-  organizationName: z.string().min(2).max(160).trim(),
+  organizationName: z.string().trim().min(2).max(160),
   departmentOrLead: z.string().max(140).trim().optional().default(''),
-  resolutionDetails: z.string().min(10).max(1000).trim(),
+  resolutionDetails: z.string().trim().min(10).max(1000),
   impactSummary: z.string().max(500).trim().optional().default(''),
   promotion: z
     .object({
       enabled: z.boolean().optional().default(false),
       tagline: z.string().max(200).trim().optional().default(''),
       badgeText: z.string().max(80).trim().optional().default(''),
-      websiteUrl: z.string().max(300).trim().optional().default(''),
-    })
-    .optional(),
-});
-
-export const utilizationSchema = z.object({
-  item: z.string().min(2).max(140).trim(),
-  amountPaise: z.coerce.number().int().min(100).max(50000000),
-  note: z.string().max(300).trim().optional().default(''),
-  responsibleParty: z
-    .object({
-      type: z.enum(['GOVERNMENT', 'NGO', 'PRIVATE_ORG', 'INDIVIDUAL', 'NONE']).optional(),
-      name: z.string().max(140).trim().optional(),
-      contactRole: z.string().max(100).trim().optional(),
-      note: z.string().max(300).trim().optional(),
+      websiteUrl: z.union([z.literal(''), z.url({ protocol: /^https$/ }).max(300)]).default(''),
     })
     .optional(),
 });
@@ -121,8 +104,8 @@ export const mapQuerySchema = z.object({
 });
 
 export const supportIssueSchema = z.object({
-  idempotencyKey: z.string().min(8).max(100).trim(),
-  amountPaise: z.coerce.number().int().min(100).max(1000000).optional(),
+  idempotencyKey: z.string().trim().min(8).max(100),
+  amountPaise: z.never().optional(),
 });
 
 export const paginationQuerySchema = z.object({

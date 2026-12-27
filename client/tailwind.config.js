@@ -48,18 +48,19 @@ export default {
           foreground: 'hsl(var(--card-foreground))',
         },
         civic: {
-          indigo: '#1E40AF',
+          indigo: '#104D40',
           amber: '#D97706',
           rose: '#E11D48',
         },
         helper: {
-          DEFAULT: '#0F766E',
+          DEFAULT: '#106352',
           soft: '#F0FDFA',
         },
       },
       fontFamily: {
-        sans: ['Inter', 'Noto Sans Devanagari', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-        hindi: ['Noto Sans Devanagari', 'Inter', 'sans-serif'],
+        sans: ['DM Sans', 'Noto Sans Devanagari', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+        hindi: ['Noto Sans Devanagari', 'DM Sans', 'sans-serif'],
+        display: ['Fraunces', 'Noto Sans Devanagari', 'Georgia', 'serif'],
       },
       borderRadius: {
         lg: 'var(--radius)',
@@ -68,7 +69,7 @@ export default {
       },
       boxShadow: {
         soft: '0 1px 2px rgba(15, 23, 42, 0.04), 0 12px 32px -12px rgba(15, 23, 42, 0.12)',
-        lift: '0 2px 4px rgba(15, 23, 42, 0.04), 0 24px 48px -20px rgba(30, 64, 175, 0.28)',
+        lift: '0 2px 4px rgba(15, 23, 42, 0.04), 0 24px 48px -20px rgba(19, 66, 56, 0.18)',
       },
       keyframes: {
         'fade-up': {

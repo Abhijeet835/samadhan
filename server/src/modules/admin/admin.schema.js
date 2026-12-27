@@ -15,8 +15,10 @@ export const adminIssuesQuerySchema = z.object({
   flagged: z.enum(['true', 'false']).optional(),
   hasFailedActions: z.enum(['true', 'false']).optional(),
   exploded: z.enum(['true', 'false']).optional(),
-  sort: z.enum(['newest', 'fund', 'supporters', 'tier']).default('newest'),
+  sort: z.enum(['newest', 'supporters', 'tier']).default('newest'),
 });
+
+export const adminBriefSchema = z.strictObject({ language: z.enum(['en', 'hi']).default('en') });
 
 export const adminTransitionSchema = z.object({
   status: z.enum(ISSUE_STATUSES),
@@ -25,12 +27,6 @@ export const adminTransitionSchema = z.object({
 
 export const assignAuthoritySchema = z.object({ authorityId: id.nullable() });
 export const authorityReplySchema = z.object({ message: z.string().min(10).max(1000).trim(), authorityId: id.optional() });
-export const platformCreditSchema = z.object({
-  amountPaise: z.coerce.number().int().positive(),
-  reason: z.string().min(5).max(200).trim(),
-  idempotencyKey: z.string().min(8).max(100),
-});
-
 export const issueFlagSchema = z.object({
   reason: z.enum(ISSUE_FLAG_REASONS),
   comment: z.string().max(300).trim().optional().default(''),
@@ -44,23 +40,13 @@ export const adminUsersQuerySchema = z.object({
 });
 export const patchUserSchema = z.object({ isActive: z.boolean() });
 
-export const patchSettingsSchema = z.object({
-  reportFeePaise: z.number().int().optional(),
-  supportFeePaise: z.number().int().optional(),
-  tier1Paise: z.number().int().optional(),
-  tier2Paise: z.number().int().optional(),
+export const patchSettingsSchema = z.strictObject({
   smallIssueThreshold: z.number().int().min(1).max(1000).optional(),
   mediumIssueThreshold: z.number().int().min(2).max(5000).optional(),
   largeIssueThreshold: z.number().int().min(3).max(20000).optional(),
-  smallPoolGoalPaise: z.number().int().min(1000).max(50000000).optional(),
-  mediumPoolGoalPaise: z.number().int().min(2000).max(50000000).optional(),
-  largePoolGoalPaise: z.number().int().min(5000).max(50000000).optional(),
-  platformCommissionPercent: z.number().int().min(0).max(50).optional(),
-  signupCreditPaise: z.number().int().optional(),
   duplicateRadiusM: z.number().int().optional(),
   duplicateDays: z.number().int().optional(),
   autoCloseDays: z.number().int().optional(),
-  platformCreditMaxPaise: z.number().int().optional(),
   demoMode: z.boolean().optional(),
 }).refine((o) => Object.keys(o).length > 0, 'Provide at least one setting');
 

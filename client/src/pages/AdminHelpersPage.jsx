@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import { Check, EyeOff, Inbox, Loader2, ShieldCheck, X } from 'lucide-react';
@@ -8,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
+import { formatPaise } from '@/features/wallet/money';
 import { LOCAL_CATEGORIES, normalizeLocalCat } from '@/features/local/constants';
 
 const STATUS_STYLES = {
@@ -18,13 +20,13 @@ const STATUS_STYLES = {
 
 const selectClass = 'rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-transparent focus:ring-2 focus:ring-teal-500';
 
-/** Minimal admin helper queue — full Admin UI expands in Phase 8. */
 export default function AdminHelpersPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [rows, setRows] = useState([]);
   const [pagination, setPagination] = useState(null);
-  const [status, setStatus] = useState('');
-  const [hidden, setHidden] = useState('');
+  const [params] = useSearchParams();
+  const [status, setStatus] = useState(params.get('status') === 'PENDING' ? 'PENDING' : '');
+  const [hidden, setHidden] = useState(params.get('hidden') === 'true' ? 'true' : '');
   const [category, setCategory] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -32,19 +34,28 @@ export default function AdminHelpersPage() {
   const [rejecting, setRejecting] = useState(null);
   const [reason, setReason] = useState('');
 
+  const latest = useRef(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+
   const load = useCallback(async (page = 1, append = false) => {
-    if (!append) setLoading(true);
+    const request = ++latest.current;
+    if (append) setLoadingMore(true);
+    else setLoading(true);
     setError(false);
     try {
       const res = await api.get('/admin/helpers', {
         params: { page, limit: 20, ...(status ? { verificationStatus: status } : {}), ...(hidden ? { isHidden: hidden } : {}), ...(category ? { category } : {}) },
       });
+      if (request !== latest.current) return;
       setRows((prev) => (append ? [...prev, ...res.data.rows] : res.data.rows));
       setPagination(res.data.pagination);
     } catch {
-      setError(true);
+      if (request === latest.current) setError(true);
     } finally {
-      setLoading(false);
+      if (request === latest.current) {
+        setLoadingMore(false);
+        setLoading(false);
+      }
     }
   }, [status, hidden, category]);
 
@@ -53,11 +64,20 @@ export default function AdminHelpersPage() {
   }, [load]);
 
   async function patch(helper, body, successKey) {
+    const request = latest.current;
     setBusyId(helper._id);
     try {
       const res = await api.patch(`/admin/helpers/${helper._id}`, body);
-      setRows((prev) => prev.map((r) => (r._id === helper._id ? res.data.helper : r)));
+      const updated = res.data.helper;
+      if (request === latest.current) {
+        if ((status && updated.verificationStatus !== status) || (hidden && String(updated.isHidden) !== hidden)) {
+          await load(1);
+        } else {
+          setRows((prev) => prev.map((r) => (r._id === helper._id ? updated : r)));
+        }
+      }
       toast.success(t(successKey));
+      return true;
     } catch (err) {
       toast.error(err.response?.data?.error?.message ?? t('adminHelpers.actionFailed'));
     } finally {
@@ -67,15 +87,16 @@ export default function AdminHelpersPage() {
 
   async function confirmReject() {
     if (!rejecting) return;
-    await patch(rejecting, { verificationStatus: 'REJECTED', rejectionReason: reason.trim() }, 'adminHelpers.rejected');
+    const saved = await patch(rejecting, { verificationStatus: 'REJECTED', rejectionReason: reason.trim() }, 'adminHelpers.rejected');
+    if (!saved) return;
     setRejecting(null);
     setReason('');
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 py-8">
-      <div className="mx-auto max-w-4xl px-4">
-        <h1 className="flex items-center gap-2 text-3xl font-bold text-slate-900">
+    <div className="min-w-0">
+      <div className="w-full">
+        <h1 className="flex items-center gap-2 section-title">
           <ShieldCheck className="h-7 w-7 text-teal-700" aria-hidden="true" />
           {t('adminHelpers.title')}
         </h1>
@@ -84,7 +105,7 @@ export default function AdminHelpersPage() {
         <div className="mt-5 flex flex-wrap gap-2">
           <select value={status} onChange={(e) => setStatus(e.target.value)} className={selectClass} aria-label={t('adminHelpers.filterStatus')}>
             <option value="">{t('adminHelpers.filterStatus')}</option>
-            {['PENDING', 'VERIFIED', 'REJECTED'].map((s) => <option key={s} value={s}>{s}</option>)}
+            {['PENDING', 'VERIFIED', 'REJECTED'].map((s) => <option key={s} value={s}>{t(`local.verification.${s}`)}</option>)}
           </select>
           <select value={hidden} onChange={(e) => setHidden(e.target.value)} className={selectClass} aria-label={t('adminHelpers.filterHidden')}>
             <option value="">{t('adminHelpers.filterHidden')}</option>
@@ -120,7 +141,7 @@ export default function AdminHelpersPage() {
                     <CardContent className="pt-4">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ring-1', STATUS_STYLES[helper.verificationStatus])}>
-                          {helper.verificationStatus}
+                          {t(`local.verification.${helper.verificationStatus}`)}
                         </span>
                         {helper.isHidden && (
                           <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-700 ring-1 ring-red-200">
@@ -128,7 +149,7 @@ export default function AdminHelpersPage() {
                           </span>
                         )}
                         {helper.isSample && (
-                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">SAMPLE</span>
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">{t('local.sample')}</span>
                         )}
                         <span className="ml-auto text-xs text-slate-400">{t('adminHelpers.flags', { count: helper.flagCount })}</span>
                       </div>
@@ -141,22 +162,27 @@ export default function AdminHelpersPage() {
                           <span key={c} className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-700">{t(`local.categories.${normalizeLocalCat(c)}`)}</span>
                         ))}
                       </div>
+                      <p className="my-2 text-sm leading-relaxed text-muted-foreground">{helper.bio}</p>
+                      <p className="text-sm font-medium">
+                        {t('bookings.estimatedFee')} · {formatPaise(helper.basePricePaise, i18n.language)}
+                        {' · '}{t('local.radiusKm', { km: helper.radiusKm })}
+                      </p>
                       {helper.rejectionReason && <p className="mt-1 text-xs text-red-600">{helper.rejectionReason}</p>}
                       <div className="mt-3 flex flex-wrap gap-2">
                         {helper.verificationStatus !== 'VERIFIED' && (
-                          <Button size="sm" className="gap-1.5 bg-teal-700 hover:bg-teal-800" disabled={busyId === helper._id} onClick={() => patch(helper, { verificationStatus: 'VERIFIED' }, 'adminHelpers.approved')}>
+                          <Button size="sm" className="gap-1.5 bg-teal-700 hover:bg-teal-800" disabled={!!busyId} onClick={() => patch(helper, { verificationStatus: 'VERIFIED' }, 'adminHelpers.approved')}>
                             {busyId === helper._id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
                             {t('adminHelpers.approve')}
                           </Button>
                         )}
                         {helper.verificationStatus !== 'REJECTED' && (
-                          <Button size="sm" variant="outline" className="gap-1.5 border-red-200 text-red-700" disabled={busyId === helper._id} onClick={() => setRejecting(helper)}>
+                          <Button size="sm" variant="outline" className="gap-1.5 border-red-200 text-red-700" disabled={!!busyId} onClick={() => setRejecting(helper)}>
                             <X className="h-3.5 w-3.5" />
                             {t('adminHelpers.reject')}
                           </Button>
                         )}
                         {helper.isHidden && (
-                          <Button size="sm" variant="outline" disabled={busyId === helper._id} onClick={() => patch(helper, { isHidden: false }, 'adminHelpers.unhidden')}>
+                          <Button size="sm" variant="outline" disabled={!!busyId} onClick={() => patch(helper, { isHidden: false }, 'adminHelpers.unhidden')}>
                             {t('adminHelpers.unhide')}
                           </Button>
                         )}
@@ -167,8 +193,8 @@ export default function AdminHelpersPage() {
               ))}
             </ul>
           )}
-          {pagination && pagination.page < pagination.totalPages && (
-            <Button variant="outline" className="mt-4 w-full" onClick={() => load(pagination.page + 1, true)}>{t('common.loadMore')}</Button>
+          {!loading && !error && pagination && pagination.page < pagination.totalPages && (
+            <Button variant="outline" className="mt-4 w-full" disabled={loadingMore || !!busyId} onClick={() => load(pagination.page + 1, true)}>{t('common.loadMore')}</Button>
           )}
         </div>
       </div>
@@ -180,10 +206,11 @@ export default function AdminHelpersPage() {
           onChange={(e) => setReason(e.target.value)}
           rows={3}
           maxLength={300}
+          aria-label={t('adminHelpers.rejectReason')}
           placeholder={t('adminHelpers.rejectReason')}
           className="mt-3 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-transparent focus:ring-2 focus:ring-red-400"
         />
-        <Button onClick={confirmReject} className="mt-3 w-full bg-red-600 hover:bg-red-700">{t('adminHelpers.confirmReject')}</Button>
+        <Button disabled={!!busyId} onClick={confirmReject} className="mt-3 w-full bg-red-600 hover:bg-red-700">{t('adminHelpers.confirmReject')}</Button>
       </Dialog>
     </div>
   );

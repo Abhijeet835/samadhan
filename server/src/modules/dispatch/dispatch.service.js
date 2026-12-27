@@ -6,6 +6,7 @@ import Authority from '../authorities/authority.model.js';
 import SocialPost from '../social/socialPost.model.js';
 import { renderEscalationEmail } from './dispatch.templates.js';
 import { env } from '../../config/env.js';
+import { outreachPolicy, isSampleAuthority } from '../tiers/outreach.service.js';
 import { ApiError } from '../../utils/apiResponse.js';
 
 const OPEN_STATUSES = ['ACTIVE', 'ACKNOWLEDGED', 'IN_PROGRESS'];
@@ -20,6 +21,9 @@ let transportFactory = () =>
     auth: env.smtpUser ? { user: env.smtpUser, pass: env.smtpPass } : undefined,
     connectionTimeout: 10_000,
     socketTimeout: 15_000,
+    greetingTimeout: 10_000,
+    disableFileAccess: true,
+    disableUrlAccess: true,
   });
 let cachedTransport = null;
 
@@ -28,7 +32,7 @@ export function setTransportFactory(factory) {
   cachedTransport = null;
 }
 
-function getTransport() {
+export function getTransport() {
   if (!cachedTransport) cachedTransport = transportFactory();
   return cachedTransport;
 }
@@ -53,8 +57,11 @@ export async function ensureDispatchRow({ issueId, tier, channel, authorityId = 
  * row is CANCELLED (ISSUE_NOT_OPEN) and nothing is sent.
  */
 export async function runDispatchRow(logId) {
-  const log = await DispatchLog.findById(logId);
-  if (!log || log.status !== 'PENDING') return log;
+  const log = await DispatchLog.findOneAndUpdate(
+    { _id: logId, status: 'PENDING' },
+    { $set: { status: 'SENDING' } }, { returnDocument: 'after' },
+  );
+  if (!log) return DispatchLog.findById(logId);
 
   const issue = await Issue.findById(log.issueId).lean();
   if (!issue || !OPEN_STATUSES.includes(issue.status)) {
@@ -65,10 +72,14 @@ export async function runDispatchRow(logId) {
     );
   }
 
-  return log.channel === 'EMAIL' ? executeEmail(log, issue) : executeN8n(log, issue);
+  const policy = await outreachPolicy(issue);
+  if (policy === 'FLAGS_OPEN') {
+    return DispatchLog.findByIdAndUpdate(logId, { $set: { status: 'SKIPPED', reason: policy } }, { returnDocument: 'after' });
+  }
+  return log.channel === 'EMAIL' ? executeEmail(log, issue, policy) : executeN8n(log, issue, policy);
 }
 
-async function executeEmail(log, issue) {
+async function executeEmail(log, issue, policy) {
   const authority = log.authorityId ? await Authority.findById(log.authorityId).lean() : null;
   const { subject, bodyText, bodyHtml } = renderEscalationEmail({
     issue,
@@ -77,7 +88,8 @@ async function executeEmail(log, issue) {
   });
   const preview = { subject, bodyText, bodyHtml, authorityId: authority?._id ?? null };
 
-  if (!authority) {
+  if (!authority?.isActive || authority.isFallback ||
+      String(issue.authorityId) !== String(log.authorityId)) {
     return DispatchLog.findByIdAndUpdate(
       log._id,
       { $set: { ...preview, status: 'SKIPPED', reason: 'NO_AUTHORITY' } },
@@ -85,11 +97,11 @@ async function executeEmail(log, issue) {
     );
   }
 
-  if (!env.smtpHost) {
-    // Simulated dispatch: store the full rendered email; counts as success.
+  if (!env.smtpHost || policy !== 'LIVE' || (isSampleAuthority(authority) && !env.dispatchOverrideTo)) {
+    const reason = policy !== 'LIVE' ? policy : !env.smtpHost ? 'SMTP_NOT_CONFIGURED' : 'SAMPLE_AUTHORITY';
     return DispatchLog.findByIdAndUpdate(
       log._id,
-      { $set: { ...preview, to: authority.email, status: 'SIMULATED', sentAt: new Date() } },
+      { $set: { ...preview, to: authority.email, status: 'SIMULATED', reason, sentAt: null } },
       { returnDocument: 'after' },
     );
   }
@@ -101,11 +113,13 @@ async function executeEmail(log, issue) {
   try {
     const info = await getTransport().sendMail({
       from: env.smtpFrom,
+      messageId: '<samadhan.issue.' + log._id + '@' + new URL(env.clientUrl).hostname + '>',
       to,
       subject: finalSubject,
       text: bodyText,
       html: bodyHtml,
     });
+    if (info?.rejected?.length) throw Object.assign(new Error('Recipient rejected by mail server.'), { code: 'EENVELOPE' });
     return DispatchLog.findByIdAndUpdate(
       log._id,
       {
@@ -113,33 +127,44 @@ async function executeEmail(log, issue) {
           ...preview,
           to: intended,
           subject: finalSubject,
-          status: 'SENT',
+          status: env.dispatchOverrideTo ? 'SIMULATED' : 'SENT',
+          reason: env.dispatchOverrideTo ? 'OVERRIDE' : '',
           messageId: info?.messageId ?? '',
-          sentAt: new Date(),
+          sentAt: env.dispatchOverrideTo ? null : new Date(),
           lastError: '',
         },
       },
       { returnDocument: 'after' },
     );
   } catch (error) {
+    const rejected = error.responseCode || ['EENVELOPE', 'EAUTH', 'ECONNECTION', 'EDNS'].includes(error.code);
     return DispatchLog.findByIdAndUpdate(
       log._id,
-      { $set: { ...preview, to: intended, subject: finalSubject, status: 'FAILED', lastError: truncate(error.message) } },
+      { $set: {
+        ...preview, to: intended, subject: finalSubject,
+        status: rejected ? 'FAILED' : 'UNCERTAIN', reason: rejected ? 'SMTP_REJECTED' : 'CHECK_DELIVERY',
+        lastError: rejected ? 'SMTP request rejected' : 'Delivery not confirmed',
+      } },
       { returnDocument: 'after' },
     );
   }
 }
 
-async function executeN8n(log, issue) {
-  if (!env.n8nWebhookUrl) {
+async function executeN8n(log, issue, policy) {
+  if (!env.n8nWebhookUrl || policy !== 'LIVE') {
     return DispatchLog.findByIdAndUpdate(
       log._id,
-      { $set: { status: 'SKIPPED', reason: 'N8N_NOT_CONFIGURED' } },
+      { $set: { status: 'SKIPPED', reason: env.n8nWebhookUrl ? policy : 'N8N_NOT_CONFIGURED' } },
       { returnDocument: 'after' },
     );
   }
 
   const authority = log.authorityId ? await Authority.findById(log.authorityId).lean() : null;
+  if (log.authorityId && (!authority?.isActive || authority.isFallback || String(issue.authorityId) !== String(log.authorityId))) {
+    return DispatchLog.findByIdAndUpdate(
+      log._id, { $set: { status: 'SKIPPED', reason: 'NO_AUTHORITY' } }, { returnDocument: 'after' },
+    );
+  }
   // Never secrets or personal data — public issue facts only.
   const payload = {
     event: 'TIER_REACHED',
@@ -176,7 +201,9 @@ async function executeN8n(log, issue) {
   try {
     const response = await fetch(env.n8nWebhookUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: {
+        'Idempotency-Key': String(log._id),
         'Content-Type': 'application/json',
         ...(env.n8nWebhookSecret ? { 'X-Samadhan-Secret': env.n8nWebhookSecret } : {}),
       },
@@ -186,7 +213,7 @@ async function executeN8n(log, issue) {
     if (!response.ok) {
       return DispatchLog.findByIdAndUpdate(
         log._id,
-        { $set: { status: 'FAILED', lastError: truncate(`Webhook responded HTTP ${response.status}`) } },
+        { $set: { status: response.status >= 500 ? 'UNCERTAIN' : 'FAILED', lastError: truncate(`Webhook responded HTTP ${response.status}`) } },
         { returnDocument: 'after' },
       );
     }
@@ -198,7 +225,7 @@ async function executeN8n(log, issue) {
   } catch (error) {
     return DispatchLog.findByIdAndUpdate(
       log._id,
-      { $set: { status: 'FAILED', lastError: truncate(error.message) } },
+      { $set: { status: 'UNCERTAIN', reason: 'CHECK_DELIVERY', lastError: 'Webhook delivery not confirmed' } },
       { returnDocument: 'after' },
     );
   } finally {

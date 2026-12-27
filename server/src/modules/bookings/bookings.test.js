@@ -8,6 +8,8 @@ import User from '../users/user.model.js';
 import Helper from '../helpers/helper.model.js';
 import Settings from '../wallet/settings.model.js';
 import Booking from './booking.model.js';
+import { getServiceDay } from './booking.slots.js';
+import { expireUnansweredBookings } from './booking.service.js';
 import Issue from '../issues/issue.model.js';
 import Wallet from '../wallet/wallet.model.js';
 import WalletTxn from '../wallet/walletTxn.model.js';
@@ -105,154 +107,132 @@ describe('Consumer & Provider roles normalization', () => {
   });
 });
 
-describe('Local service bookings & platform commission lifecycle', () => {
-  it('enforces auth, blocks self-booking and insufficient wallet balance', async () => {
-    const { providerUser, helper } = await makeProviderListing();
-    const payload = {
-      helperId: String(helper._id),
-      category: 'APPLIANCE_REPAIR',
-      serviceTitle: 'Split AC jet servicing',
-      scheduledDate: '2026-12-01',
-      timeSlot: '10:00 AM - 12:00 PM',
-      serviceAddress: { address: '42 MG Road Indiranagar', city: 'Bengaluru', state: 'Karnataka', pincode: '560038' },
-      idempotencyKey: `bk:${Math.random().toString(36).slice(2)}`,
-    };
+const tomorrow = () => getServiceDay().scheduledDate;
+const appointment = (helper, more = {}) => ({
+  helperId: String(helper._id), category: 'APPLIANCE_REPAIR',
+  serviceTitle: 'Split AC jet servicing', scheduledDate: tomorrow(), timeSlot: '09:00 AM - 11:00 AM',
+  serviceAddress: { address: '42 MG Road Indiranagar', city: 'Bengaluru', state: 'Karnataka', pincode: '560038' },
+  idempotencyKey: `bk:${crypto.randomUUID()}`, ...more,
+});
+const auth = (user) => ({ Authorization: `Bearer ${tokenFor(user)}` });
+const book = (user, body) => request(app).post('/api/bookings').set(auth(user)).send(body);
+const change = (user, id, status) => request(app).post(`/api/bookings/${id}/transition`).set(auth(user)).send({ status });
+const schedule = (user, helper) => request(app).get('/api/bookings/availability')
+  .query({ helperId: String(helper._id) }).set(auth(user));
 
-    expect((await request(app).post('/api/bookings').send(payload)).status).toBe(401);
-
-    const selfBook = await request(app)
-      .post('/api/bookings')
-      .set('Authorization', `Bearer ${tokenFor(providerUser)}`)
-      .send(payload);
-    expect(selfBook.status).toBe(409);
-    expect(selfBook.body.error.code).toBe('CANNOT_BOOK_SELF');
-
-    const poorConsumer = await makeFundedUser({ balancePaise: 5000 });
-    const brokeBook = await request(app)
-      .post('/api/bookings')
-      .set('Authorization', `Bearer ${tokenFor(poorConsumer)}`)
-      .send(payload);
-    expect(brokeBook.status).toBe(409);
-    expect(brokeBook.body.error.code).toBe('INSUFFICIENT_BALANCE');
-    expect(await Booking.countDocuments({ consumerId: poorConsumer._id })).toBe(0);
+describe('Direct appointments', () => {
+  it('uses Indian time, including local midnight and the start of each slot', () => {
+    const now = Date.parse('2031-01-01T18:30:00Z');
+    expect(getServiceDay(undefined, now)).toMatchObject({ today: '2031-01-02', scheduledDate: '2031-01-03' });
+    expect(getServiceDay('2031-01-02', now + 7 * 3600_000).slots[0].available).toBe(false);
+    expect(() => getServiceDay('2031-02-29', now)).toThrow();
+    expect(() => getServiceDay('2031-04-04', now)).toThrow();
   });
 
-  it('holds wallet funds atomically, handles idempotency, settles payout & commission on completion', async () => {
-    const consumer = await makeFundedUser({ balancePaise: 100000 });
-    const { providerUser, helper } = await makeProviderListing({ balancePaise: 5000 });
-    const admin = await makeFundedUser({ role: 'ADMIN' });
-    const key = `bk:${Math.random().toString(36).slice(2)}`;
-
-    const body = {
-      helperId: String(helper._id),
-      category: 'APPLIANCE_REPAIR',
-      serviceTitle: 'Washing machine drum check',
-      scheduledDate: '2026-12-05',
-      timeSlot: '02:00 PM - 04:00 PM',
-      serviceAddress: { address: '18 Indiranagar 100ft Rd', city: 'Bengaluru', state: 'Karnataka', pincode: '560038' },
-      notes: 'Front-load model making vibration noise',
-      idempotencyKey: key,
-    };
-
-    const createRes = await request(app)
-      .post('/api/bookings')
-      .set('Authorization', `Bearer ${tokenFor(consumer)}`)
-      .send(body);
-    expect(createRes.status).toBe(201);
-    const booking = createRes.body.data.booking;
-    expect(booking.amountPaise).toBe(40000);
-    expect(booking.commissionRatePercent).toBe(10);
-    expect(booking.commissionPaise).toBe(4000);
-    expect(booking.providerPayoutPaise).toBe(36000);
-    expect(booking.status).toBe('PENDING');
-    expect(booking.paymentStatus).toBe('HELD');
-
-    const consumerWalletAfterHold = await Wallet.findOne({ userId: consumer._id });
-    expect(consumerWalletAfterHold.balancePaise).toBe(60000);
-
-    // Replay same idempotencyKey -> returns existing booking without charging again
-    const replayRes = await request(app)
-      .post('/api/bookings')
-      .set('Authorization', `Bearer ${tokenFor(consumer)}`)
-      .send(body);
-    expect(replayRes.status).toBe(200);
-    expect(replayRes.body.data.idempotent).toBe(true);
-    expect((await Wallet.findOne({ userId: consumer._id })).balancePaise).toBe(60000);
-
-    // Consumer mine & provider dashboard views
-    const mineRes = await request(app).get('/api/bookings/mine').set('Authorization', `Bearer ${tokenFor(consumer)}`);
-    expect(mineRes.status).toBe(200);
-    expect(mineRes.body.data.items.some((b) => b._id === booking._id)).toBe(true);
-
-    const provRes = await request(app).get('/api/bookings/provider').set('Authorization', `Bearer ${tokenFor(providerUser)}`);
-    expect(provRes.status).toBe(200);
-    expect(provRes.body.data.items.some((b) => b._id === booking._id)).toBe(true);
-
-    // Provider lifecycle: PENDING -> ACCEPTED -> IN_PROGRESS -> COMPLETED
-    for (const status of ['ACCEPTED', 'IN_PROGRESS', 'COMPLETED']) {
-      const tr = await request(app)
-        .post(`/api/bookings/${booking._id}/transition`)
-        .set('Authorization', `Bearer ${tokenFor(providerUser)}`)
-        .send({ status, note: `Moved to ${status}` });
-      expect(tr.status).toBe(200);
-      expect(tr.body.data.booking.status).toBe(status);
+  it('rejects invalid requests and treats the provider listing as the source of truth', async () => {
+    const { providerUser, helper } = await makeProviderListing();
+    const consumer = await makeFundedUser({ balancePaise: 0 });
+    expect((await request(app).post('/api/bookings').send(appointment(helper))).status).toBe(401);
+    expect((await book(providerUser, appointment(helper))).body.error.code).toBe('CANNOT_BOOK_SELF');
+    for (const [patch, code] of [
+      [{ amountPaise: 100 }, 'BOOKING_PRICE_CHANGED'],
+      [{ category: 'PAINTER' }, 'BOOKING_CATEGORY_INVALID'],
+      [{ timeSlot: 'tomorrow' }, 'BOOKING_SLOT_INVALID'],
+      [{ serviceAddress: { city: 'Mumbai', address: 'Main Road' } }, 'BOOKING_AREA_INVALID'],
+      [{ serviceTitle: '    ' }, 'VALIDATION_ERROR'],
+    ]) {
+      expect((await book(consumer, appointment(helper, patch))).body.error.code).toBe(code);
     }
-
-    const settled = await Booking.findById(booking._id).lean();
-    expect(settled.paymentStatus).toBe('SETTLED');
-
-    const providerWallet = await Wallet.findOne({ userId: providerUser._id });
-    expect(providerWallet.balancePaise).toBe(5000 + 36000);
-
-    const updatedHelper = await Helper.findById(helper._id);
-    expect(updatedHelper.bookingCount).toBe(1);
-    expect(updatedHelper.totalEarningsPaise).toBe(36000);
-
-    const audit = await AuditLog.findOne({ action: 'BOOKING_COMPLETED_COMMISSION', entityId: String(booking._id) });
-    expect(audit).toBeTruthy();
-    expect(audit.meta.commissionPaise).toBe(4000);
-
-    const dash = await request(app).get('/api/admin/dashboard?days=7').set('Authorization', `Bearer ${tokenFor(admin)}`);
-    expect(dash.status).toBe(200);
-    expect(dash.body.data.local.totalCommissionPaise).toBeGreaterThanOrEqual(4000);
-    expect(dash.body.data.local.completedBookings).toBeGreaterThanOrEqual(1);
+    expect(await Booking.countDocuments({ helperId: helper._id })).toBe(0);
+    const response = await book(consumer, appointment(helper));
+    expect(response.status).toBe(201);
+    expect(response.body.data.booking).toMatchObject({
+      amountPaise: 40000, paymentStatus: 'DIRECT', commissionPaise: 0, providerPayoutPaise: 0,
+    });
+    expect(await WalletTxn.countDocuments({ bookingId: response.body.data.booking._id })).toBe(0);
   });
 
-  it('refunds consumer wallet atomically when consumer cancels an ACCEPTED booking', async () => {
-    const consumer = await makeFundedUser({ balancePaise: 100000 });
+  it('keeps prices and working hours when availability is toggled, and enforces hours at submit', async () => {
+    const { helper, providerUser } = await makeProviderListing();
+    const customer = await makeFundedUser();
+    const settings = { hours: [14], weekdays: [0, 1, 2, 3, 4, 5, 6] };
+    const patch = (body) => request(app).patch('/api/helpers/me').set(auth(providerUser)).send(body);
+    expect((await patch({ basePricePaise: 72400, radiusKm: 14, schedule: settings })).status).toBe(200);
+    expect((await patch({ isAvailable: false })).status).toBe(200);
+    const res = await patch({ isAvailable: true });
+    expect(res.body.data.helper).toMatchObject({ basePricePaise: 72400, radiusKm: 14, schedule: settings });
+    const day = (await schedule(customer, helper)).body.data;
+    expect(day.slots.filter(slot => slot.available)).toHaveLength(1);
+    expect((await book(customer, appointment(helper))).body.error.code).toBe('BOOKING_SLOT_INVALID');
+    const slot = day.slots.find(s => s.available);
+    const booked = await book(customer, appointment(helper, { scheduledDate: day.scheduledDate, timeSlot: slot.label }));
+    expect(booked.body.data.booking.amountPaise).toBe(72400);
+    expect(Date.parse(booked.body.data.booking.respondBy)).toBeLessThanOrEqual(Date.now() + 86400000);
+    expect((await patch({ schedule: { hours: [3], weekdays: [8] } })).status).toBe(400);
+  });
+
+  it('returns one reservation across parallel retries and refuses a changed request', async () => {
+    const { helper } = await makeProviderListing();
+    const consumer = await makeFundedUser();
+    const body = appointment(helper);
+    const responses = await Promise.all([book(consumer, body), book(consumer, body)]);
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 201]);
+    expect(responses[0].body.data.booking._id).toBe(responses[1].body.data.booking._id);
+    expect((await book(consumer, { ...body, notes: 'Other task' })).body.error.code).toBe('IDEMPOTENCY_KEY_CONFLICT');
+    expect((await book(await makeFundedUser(), body)).status).toBe(409);
+  });
+
+  it('serializes competing customers, releases cancelled slots, and expires unanswered requests once', async () => {
+    const { helper, providerUser } = await makeProviderListing();
+    const users = await Promise.all([makeFundedUser(), makeFundedUser(), makeFundedUser()]);
+    const results = await Promise.all(users.map((u) => book(u, appointment(helper))));
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409, 409]);
+    const winner = results.findIndex((r) => r.status === 201);
+    const { _id } = results[winner].body.data.booking;
+    expect((await schedule(users[0], helper)).body.data.slots[1].available).toBe(false);
+    expect((await change(providerUser, _id, 'ACCEPTED')).status).toBe(200);
+    expect((await change(users[winner], _id, 'CANCELLED')).body.data.booking.paymentStatus).toBe('DIRECT');
+    expect((await schedule(users[0], helper)).body.data.slots[1].available).toBe(true);
+    const fresh = await book(users[0], appointment(helper));
+    expect(fresh.status).toBe(201);
+    const later = new Date(Date.parse(fresh.body.data.booking.startsAt) + 1000);
+    const expired = await Promise.all([expireUnansweredBookings(later), expireUnansweredBookings(later)]);
+    expect(expired.reduce((x, y) => x + y)).toBeGreaterThan(0);
+    expect((await Booking.findById(fresh.body.data.booking._id)).status).toBe('EXPIRED');
+    expect((await change(providerUser, fresh.body.data.booking._id, 'ACCEPTED')).status).toBe(409);
+    expect(await WalletTxn.countDocuments({ bookingId: _id })).toBe(0);
+  });
+
+  it('restricts contact and actions by owner and requires customer confirmation before completion', async () => {
+    const customer = await makeFundedUser();
     const { providerUser, helper } = await makeProviderListing();
-
-    const created = await request(app)
-      .post('/api/bookings')
-      .set('Authorization', `Bearer ${tokenFor(consumer)}`)
-      .send({
-        helperId: String(helper._id),
-        category: 'APPLIANCE_REPAIR',
-        serviceTitle: 'Refrigerator compressor check',
-        scheduledDate: '2026-12-09',
-        timeSlot: '04:00 PM - 06:00 PM',
-        serviceAddress: { address: '7 Church Street', city: 'Bengaluru', state: 'Karnataka', pincode: '560001' },
-        idempotencyKey: `bk:${Math.random().toString(36).slice(2)}`,
-      });
-    const bookingId = created.body.data.booking._id;
-    expect((await Wallet.findOne({ userId: consumer._id })).balancePaise).toBe(60000);
-
-    await request(app)
-      .post(`/api/bookings/${bookingId}/transition`)
-      .set('Authorization', `Bearer ${tokenFor(providerUser)}`)
-      .send({ status: 'ACCEPTED' });
-
-    const cancelRes = await request(app)
-      .post(`/api/bookings/${bookingId}/transition`)
-      .set('Authorization', `Bearer ${tokenFor(consumer)}`)
-      .send({ status: 'CANCELLED', note: 'Rescheduling needed' });
-    expect(cancelRes.status).toBe(200);
-    expect(cancelRes.body.data.booking.status).toBe('CANCELLED');
-    expect(cancelRes.body.data.booking.paymentStatus).toBe('REFUNDED');
-
-    expect((await Wallet.findOne({ userId: consumer._id })).balancePaise).toBe(100000);
-    const refundTxn = await WalletTxn.findOne({ bookingId, type: 'BOOKING_REFUND' });
-    expect(refundTxn.amountPaise).toBe(40000);
+    const response = await book(customer, appointment(helper));
+    const id = response.body.data.booking._id;
+    const detail = (u) => request(app).get(`/api/bookings/${id}`).set(auth(u));
+    expect((await detail(await makeFundedUser())).status).toBe(403);
+    const pending = (await request(app).get('/api/bookings/provider').set(auth(providerUser))).body.data.items[0];
+    expect(pending.serviceAddress.address).toBeUndefined();
+    expect(pending.contactPhone).toBeUndefined();
+    expect(pending.idempotencyKey).toBeUndefined();
+    expect((await change(customer, id, 'ACCEPTED')).status).toBe(409);
+    expect((await change(providerUser, id, 'ACCEPTED')).status).toBe(200);
+    expect((await detail(customer)).body.data.booking.contactPhone).toBe(helper.phone);
+    expect((await detail(providerUser)).body.data.booking.contactPhone).toBe(customer.phone);
+    expect((await change(providerUser, id, 'IN_PROGRESS')).body.error.code).toBe('BOOKING_NOT_STARTED');
+    await Booking.updateOne({ _id: id }, { $set: { startsAt: new Date(Date.now() - 60_000) } });
+    expect((await change(providerUser, id, 'IN_PROGRESS')).status).toBe(200);
+    expect((await change(providerUser, id, 'COMPLETED')).status).toBe(409);
+    expect((await change(providerUser, id, 'AWAITING_CONFIRMATION')).status).toBe(200);
+    expect((await change(providerUser, id, 'COMPLETED')).status).toBe(409);
+    expect((await change(customer, id, 'IN_PROGRESS')).status).toBe(200);
+    expect((await change(providerUser, id, 'AWAITING_CONFIRMATION')).status).toBe(200);
+    const done = await Promise.all([change(customer, id, 'COMPLETED'), change(customer, id, 'COMPLETED')]);
+    expect(done.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect((await detail(providerUser)).body.data.booking.contactPhone).toBeUndefined();
+    expect((await Helper.findById(helper._id)).bookingCount).toBe(1);
+    expect(await WalletTxn.countDocuments({ bookingId: id })).toBe(0);
+    expect(await AuditLog.countDocuments({ entityId: id, 'after.status': 'COMPLETED' })).toBe(1);
+    expect((await request(app).get('/api/bookings/mine').set(auth(customer))).body.data.items[0].status).toBe('COMPLETED');
   });
 });
 
@@ -333,44 +313,30 @@ describe('Global Mode: Dynamic importance limits, Pool Funds, Resolution & India
     expect(notifCount).toBeGreaterThanOrEqual(1);
   });
 
-  it('tracks POOL_FUNDS utilization, NGO resolution promotion, partner stats & 36 India states/UTs', async () => {
+  it('declines payments, records an NGO resolution without self-endorsement and lists 36 states and UTs', async () => {
     const reporter = await makeFundedUser({ balancePaise: 100000 });
     const contributor = await makeFundedUser({ balancePaise: 100000 });
 
-    const createPool = await request(app)
-      .post('/api/issues')
-      .set('Authorization', `Bearer ${tokenFor(reporter)}`)
-      .send({
-        title: 'Solar streetlamps for rural girls hostel road in Sikar',
-        description: 'Installing 6 battery-backed solar LED poles along the 800m hostel approach road.',
-        category: 'EDUCATION_INFRA',
-        issueType: 'POOL_FUNDS',
-        importance: 'SMALL',
-        fundingGoalPaise: 30000,
-        responsibleParty: { type: 'NGO', name: 'Gramin Jyoti Foundation', contactRole: 'Field Coordinator', note: 'District solar partner' },
-        location: { coordinates: [75.1398, 27.6094], address: 'College Link Rd', city: 'Sikar', state: 'Rajasthan', pincode: '332001' },
-        idempotencyKey: `pool:${Math.random().toString(36).slice(2)}`,
-      });
-    expect(createPool.status).toBe(201);
-    const poolIssue = createPool.body.data.issue;
-    expect(poolIssue.fundingGoalPaise).toBe(30000);
-
-    const contribRes = await request(app)
-      .post(`/api/issues/${poolIssue._id}/support`)
-      .set('Authorization', `Bearer ${tokenFor(contributor)}`)
-      .send({ amountPaise: 30000, idempotencyKey: `poolc:${Math.random().toString(36).slice(2)}` });
-    expect(contribRes.status).toBe(201);
-    expect(contribRes.body.data.explosionTriggered).toBe(true);
-
-    const utilRes = await request(app)
-      .post(`/api/issues/${poolIssue._id}/utilization`)
-      .set('Authorization', `Bearer ${tokenFor(reporter)}`)
-      .send({ item: '6x 40W Solar LED Poles', amountPaise: 24000, note: 'Installed with dusk sensors' });
-    expect(utilRes.status).toBe(200);
-    expect(utilRes.body.data.issue.fundUtilization).toHaveLength(1);
+    const report = {
+      title: 'Street lighting for the hostel in Sikar',
+      description: 'The college road has no working lights along the hostel approach.',
+      category: 'EDUCATION_INFRA', importance: 'SMALL',
+      location: { coordinates: [75.1398, 27.6094], address: 'College Link Rd', city: 'Sikar', state: 'Rajasthan', pincode: '332001' },
+      idempotencyKey: crypto.randomUUID(),
+    };
+    const paid = await request(app).post('/api/issues').set(auth(reporter))
+      .send({ ...report, issueType: 'POOL_FUNDS', fundingGoalPaise: 30000 });
+    expect(paid.status).toBe(400);
+    const create = await request(app).post('/api/issues').set(auth(reporter)).send(report);
+    expect(create.status).toBe(201);
+    const issue = create.body.data.issue;
+    const paidSupport = await request(app).post(`/api/issues/${issue._id}/support`).set(auth(contributor))
+      .send({ amountPaise: 30000, idempotencyKey: crypto.randomUUID() });
+    expect(paidSupport.status).toBe(400);
+    expect(await WalletTxn.countDocuments({ issueId: issue._id })).toBe(0);
 
     const resolveRes = await request(app)
-      .post(`/api/issues/${poolIssue._id}/resolve`)
+      .post(`/api/issues/${issue._id}/resolve`)
       .set('Authorization', `Bearer ${tokenFor(reporter)}`)
       .send({
         solverType: 'NGO',
@@ -383,6 +349,10 @@ describe('Global Mode: Dynamic importance limits, Pool Funds, Resolution & India
     expect(resolveRes.status).toBe(200);
     expect(resolveRes.body.data.issue.status).toBe('RESOLVED');
     expect(resolveRes.body.data.issue.resolution.organizationName).toBe('Gramin Jyoti Foundation');
+
+    expect(resolveRes.body.data.issue.resolution.promotion.enabled).toBe(false);
+    const timeline = await request(app).get(`/api/issues/${issue._id}`);
+    expect(timeline.body.data.updates).toHaveLength(2);
 
     const partnersRes = await request(app).get('/api/issues/stats/partners');
     expect(partnersRes.status).toBe(200);
@@ -440,7 +410,7 @@ describe('Global Mode: Dynamic importance limits, Pool Funds, Resolution & India
         helperId: String(helper._id),
         category: 'APPLIANCE_REPAIR',
         serviceTitle: 'AC gas refill check',
-        scheduledDate: '2026-12-10',
+        scheduledDate: tomorrow(),
         timeSlot: '09:00 AM - 11:00 AM',
         serviceAddress: { address: '12 Residency Road', city: 'Bengaluru', state: 'Karnataka', pincode: '560001' },
         idempotencyKey: `bk:${Math.random().toString(36).slice(2)}`,

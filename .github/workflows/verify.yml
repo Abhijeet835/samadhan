@@ -1,0 +1,36 @@
+name: Verify Samadhan
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            client/package-lock.json
+      - name: Verify API and isolated production startup
+        working-directory: server
+        run: |
+          npm ci
+          npm run verify
+      - name: Verify user interface and offline build
+        working-directory: client
+        run: |
+          npm ci
+          npm test
+          npm run i18n:audit
+          npm run lint:a11y
+          npm run build
+          npm run check-sw
+      - name: Exercise browser journeys against a temporary replica set
+        working-directory: client
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:browser

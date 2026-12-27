@@ -1,94 +1,142 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { ArrowUpRight, CalendarCheck, CheckCircle2, Flag, RefreshCw, Users } from 'lucide-react';
 
 import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
-import { cn } from '@/lib/utils';
-import { formatPaise } from '@/features/wallet/money';
 
 const AdminCharts = lazy(() => import('./AdminCharts'));
 
+function IntegrationList({ services }) {
+  const { t } = useTranslation();
+  const configured = t('ops.configured');
+  const off = t('ops.off');
+  const rows = [
+    [t('ops.writing'), services.ai.configured && services.ai.dailyLimit > 0 ?
+      t('ops.budget', { used: services.ai.used, limit: services.ai.dailyLimit }) : t('ops.local')],
+    [t('ops.scheduler'), services.scheduler ? t('ops.internal') : t('ops.external')],
+    [t('ops.members'), services.memberEmail ? t('admin.enabled') : off],
+    [t('ops.authority'), services.override ? t('ops.override') : services.smtp ? configured : off],
+    [t('ops.social'), services.socialMode === 'AUTO' ? t('ops.auto') : t('ops.review')],
+    [t('ops.photos'), services.photos ? configured : off],
+    [t('ops.webhook'), services.webhook ? configured : off],
+  ];
+  const mail = services.emailStates;
+  return (
+    <section className="quiet-panel">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-bold">{t('ops.integrations')}</h2>
+        <span className={`rounded-full px-3 py-1 text-xs font-bold ${services.live ? 'bg-emerald-100 text-emerald-900' : 'bg-amber-100 text-amber-900'}`}>
+          {services.live ? t('ops.live') : services.demo ? t('ops.demo') : t('ops.preview')}
+        </span>
+      </div>
+      <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{t('ops.rules')}</p>
+      <dl className="my-5 grid gap-x-7 sm:grid-cols-2">
+        {rows.map(([name, value]) => (
+          <div className="flex flex-wrap justify-between gap-2 border-b py-2.5 text-sm" key={name}>
+            <dt className="text-muted-foreground">{name}</dt><dd className="font-semibold">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="flex flex-wrap gap-2">
+        {Object.entries(services.channels).map(([channel, ready]) => (
+          <span key={channel} className={`rounded-lg px-3 py-1.5 text-xs font-medium ${ready ? 'bg-secondary text-primary' : 'bg-muted text-muted-foreground'}`}>
+            <b>{t(`channels.${channel}`)}</b> · {ready ? configured : off}
+          </span>
+        ))}
+      </div>
+      <p className="mt-4 text-xs leading-relaxed text-muted-foreground">{t('ops.deliveryHint')}</p>
+      {Object.keys(mail).length > 0 && (
+        <p role="status" className="inline-notice mt-4">{t('ops.mailQueue', {
+          pending: (mail.QUEUED || 0) + (mail.SENDING || 0), failed: mail.FAILED || 0, uncertain: mail.UNCERTAIN || 0,
+        })}</p>
+      )}
+    </section>
+  );
+}
+
 export default function AdminDashboardPage() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [days, setDays] = useState(30);
   const [data, setData] = useState(null);
   const [error, setError] = useState(false);
-  const [reloadTick, setReloadTick] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [tick, setTick] = useState(0);
 
   useEffect(() => {
-    let active = true;
-    setData(null); setError(false);
-    api.get('/admin/dashboard', { params: { days } })
-      .then((res) => active && setData(res.data))
-      .catch(() => active && setError(true));
-    return () => { active = false; };
-  }, [days, reloadTick]);
+    const ctl = new AbortController();
+    setLoading(true);
+    setError(false);
+    api.get('/admin/dashboard', { params: { days }, signal: ctl.signal })
+      .then(res => { if (!ctl.signal.aborted) setData(res.data); })
+      .catch(() => { if (!ctl.signal.aborted) setError(true); })
+      .finally(() => { if (!ctl.signal.aborted) setLoading(false); });
+    return () => ctl.abort();
+  }, [days, tick]);
 
-  const money = (p) => formatPaise(p ?? 0, i18n.language);
+  const refresh = () => setTick(n => n + 1);
+  if (error) return <div role="alert" className="quiet-panel text-center">{t('admin.loadFailed')} <button className="text-link" onClick={refresh}>{t('common.retry')}</button></div>;
+  if (!data) return <div role="status" className="h-60 animate-pulse rounded-2xl bg-muted"><span className="sr-only">{t('common.loading')}</span></div>;
 
-  if (error) return <div className="rounded-xl border border-dashed border-slate-300 bg-white py-12 text-center"><p className="text-slate-600">{t('admin.loadFailed')}</p><Button variant="outline" size="sm" className="mt-3" onClick={() => setReloadTick((n) => n + 1)}>{t('common.retry')}</Button></div>;
-  if (!data) return <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{Array.from({ length: 8 }).map((_, i) => <div key={i} className="h-24 animate-pulse rounded-xl bg-slate-200" />)}</div>;
-
-  const kpis = [
-    { label: t('admin.kpi.users'), value: data.users.total, sub: `+${data.users.newInRange}` },
-    { label: t('admin.kpi.issues'), value: data.issues.total, sub: `${data.issues.open} ${t('admin.kpi.open')}` },
-    { label: t('admin.kpi.helpers'), value: data.helpers.total, sub: `${data.helpers.verified} ${t('admin.kpi.verified')}` },
-    { label: t('admin.kpi.openFund'), value: money(data.funds.openFundPaise), sub: t('admin.simulated') },
-    { label: t('admin.kpi.grossFees'), value: money(data.simulatedRevenue.grossFeesPaise), sub: t('admin.simulated') },
-    { label: t('admin.kpi.refunds'), value: money(data.simulatedRevenue.refundsPaise), sub: t('admin.simulated') },
-    { label: t('admin.kpi.netRevenue'), value: money(data.simulatedRevenue.netPaise), sub: t('admin.simulated') },
-    { label: t('admin.kpi.bookingCommission'), value: money(data.local?.totalCommissionPaise ?? 0), sub: t('bookings.completedShort', { count: data.local?.completedBookings ?? 0 }) },
+  const cards = [
+    [t('ops.open'), data.issues.open, t('ops.reports', { count: data.issues.total }), Flag],
+    [t('ops.resolved'), data.issues.resolved, t('ops.includingClosed'), CheckCircle2],
+    [t('ops.bookings'), data.local.completedBookings, t('ops.requests', { count: data.local.totalBookings }), CalendarCheck],
+    [t('ops.users'), data.users.active, t('ops.listings', { count: data.helpers.available }), Users],
   ];
-
-  const attention = [
-    { label: t('admin.attention.pendingHelpers'), n: data.attention.pendingHelperVerifications, to: '/admin/helpers' },
-    { label: t('admin.attention.hiddenHelpers'), n: data.attention.hiddenHelpers, to: '/admin/helpers' },
-    { label: t('admin.attention.failedDispatch'), n: data.attention.failedDispatch, to: '/admin/dispatch' },
-    { label: t('admin.attention.failedSocial'), n: data.attention.failedSocial, to: '/admin/social' },
-    { label: t('admin.attention.flaggedIssues'), n: data.attention.flaggedIssues, to: '/admin/issues?flagged=true' },
-    { label: t('admin.attention.tier1Active'), n: data.attention.tier1PlusStillActive, to: '/admin/issues?exploded=true' },
+  const queue = data.attention;
+  const work = [
+    [t('admin.attention.flaggedIssues'), queue.flaggedIssues, '/admin/issues?flagged=true'],
+    [t('admin.attention.tier1Active'), queue.tier1PlusStillActive, '/admin/issues?exploded=true&status=ACTIVE'],
+    [t('admin.attention.pendingHelpers'), queue.pendingHelperVerifications, '/admin/helpers?status=PENDING'],
+    [t('admin.attention.hiddenHelpers'), queue.hiddenHelpers, '/admin/helpers?hidden=true'],
+    [t('admin.attention.failedDispatch'), queue.failedDispatch, '/admin/dispatch'],
+    [t('admin.attention.failedSocial'), queue.failedSocial, '/admin/social'],
   ];
 
   return (
-    <div>
-      <div className="mb-4 flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-slate-900">{t('admin.tabs.dashboard')}</h1>
-        <div className="flex gap-1 rounded-lg bg-slate-200 p-0.5">
-          {[7, 30, 90].map((d) => (
-            <button key={d} type="button" onClick={() => setDays(d)} className={cn('rounded-md px-3 py-1 text-xs font-semibold', days === d ? 'bg-white shadow-sm' : 'text-slate-500')}>{d}d</button>
-          ))}
-        </div>
+    <div className="space-y-5" aria-busy={loading}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="section-title">{t('admin.tabs.dashboard')}</h1>
+        <Button size="sm" variant="outline" disabled={loading} onClick={refresh}>
+          <RefreshCw className={loading ? 'animate-spin' : ''} />{t('ops.refresh')}
+        </Button>
       </div>
-
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {kpis.map((k) => (
-          <Card key={k.label}><CardContent className="pt-4">
-            <p className="text-xs text-slate-500">{k.label}</p>
-            <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums">{k.value}</p>
-            <p className="text-[11px] text-slate-400">{k.sub}</p>
-          </CardContent></Card>
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        {cards.map(([label, value, detail, Icon]) => (
+          <div key={label} className="rounded-2xl border bg-white p-4">
+            <p className="flex items-center gap-2 text-sm font-semibold text-muted-foreground"><Icon size={16} className="shrink-0 text-primary" />{label}</p>
+            <strong className="my-2 block text-3xl tabular-nums">{value}</strong>
+            <p className="text-xs text-muted-foreground">{detail}</p>
+          </div>
         ))}
       </div>
-
-      <Card className="mt-4"><CardContent className="pt-4">
-        <p className="mb-2 font-semibold text-slate-900">{t('admin.attention.title')}</p>
-        <ul className="grid gap-2 sm:grid-cols-2">
-          {attention.map((a) => (
-            <li key={a.label}>
-              <Link to={a.to} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-sm hover:bg-slate-100">
-                <span className="text-slate-700">{a.label}</span>
-                <span className={cn('rounded-full px-2 py-0.5 text-xs font-bold', a.n > 0 ? 'bg-amber-100 text-amber-700' : 'bg-slate-200 text-slate-500')}>{a.n}</span>
-              </Link>
-            </li>
+      <div className="grid items-stretch gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+        <section className="quiet-panel min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-bold">{t('ops.activity')}</h2>
+            <select className="field-input w-auto py-1.5 text-sm" aria-label={t('ops.range')} value={days} onChange={e => setDays(Number(e.target.value))}>
+              {[7, 30, 90].map(n => <option key={n} value={n}>{t('ops.lastDays', { count: n })}</option>)}
+            </select>
+          </div>
+          <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+            {t('ops.recent', { reports: data.issues.newInRange, bookings: data.local.newInRange, users: data.users.newInRange })}
+          </p>
+          <Suspense fallback={<p>{t('common.loading')}</p>}><AdminCharts series={data.series} /></Suspense>
+        </section>
+        <section className="quiet-panel">
+          <h2 className="mb-2 text-lg font-bold">{t('admin.attention.title')}</h2>
+          {work.map(([label, count, url]) => (
+            <Link key={url} to={url} className="group flex items-center gap-2 border-b py-3.5 text-sm font-medium last:border-none hover:text-primary">
+              <span className="mr-auto group-hover:underline">{label}</span>
+              <span className={`rounded-md px-2 font-bold tabular-nums ${count ? 'bg-orange-50 text-orange-900' : 'text-muted-foreground'}`}>{count}</span>
+              <ArrowUpRight size={15} className="shrink-0" />
+            </Link>
           ))}
-        </ul>
-      </CardContent></Card>
-
-      <Suspense fallback={<div className="mt-4 h-64 animate-pulse rounded-xl bg-slate-200" />}>
-        <AdminCharts data={data} />
-      </Suspense>
+        </section>
+      </div>
+      <IntegrationList services={data.integrations} />
     </div>
   );
 }

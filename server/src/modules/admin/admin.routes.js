@@ -2,12 +2,13 @@ import express from 'express';
 
 import * as adminController from './admin.controller.js';
 import { authenticate } from '../../middleware/auth.middleware.js';
+import { rateLimit } from '../../middleware/rateLimit.middleware.js';
 import { requireAdmin } from '../../middleware/role.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
 import {
-  adminIssuesQuerySchema, adminTransitionSchema, adminUsersQuerySchema, assignAuthoritySchema,
+  adminIssuesQuerySchema, adminBriefSchema, adminTransitionSchema, adminUsersQuerySchema, assignAuthoritySchema,
   auditQuerySchema, authorityReplySchema, dashboardQuerySchema, idParamSchema, issueIdParamSchema,
-  patchCategoriesSchema, patchSettingsSchema, patchUserSchema, platformCreditSchema, userIdParamSchema,
+  patchCategoriesSchema, patchSettingsSchema, patchUserSchema, userIdParamSchema,
 } from './admin.schema.js';
 
 const router = express.Router();
@@ -16,10 +17,11 @@ router.use(authenticate, requireAdmin);
 // Issues moderation
 router.get('/issues', validate(adminIssuesQuerySchema, 'query'), adminController.listIssues);
 router.get('/issues/:issueId', validate(issueIdParamSchema, 'params'), adminController.getIssue);
+router.post('/issues/:issueId/brief', rateLimit({ windowMs: 60_000, max: 10, perUser: true }),
+  validate(issueIdParamSchema, 'params'), validate(adminBriefSchema), adminController.brief);
 router.post('/issues/:issueId/transition', validate(issueIdParamSchema, 'params'), validate(adminTransitionSchema), adminController.transition);
 router.patch('/issues/:issueId/authority', validate(issueIdParamSchema, 'params'), validate(assignAuthoritySchema), adminController.assignAuthority);
 router.post('/issues/:issueId/authority-reply', validate(issueIdParamSchema, 'params'), validate(authorityReplySchema), adminController.authorityReply);
-router.post('/issues/:issueId/credit', validate(issueIdParamSchema, 'params'), validate(platformCreditSchema), adminController.credit);
 router.post('/issues/:issueId/flags/dismiss', validate(issueIdParamSchema, 'params'), adminController.dismissFlags);
 
 // Users

@@ -3,10 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Samadhan API — Phase 0 foundation (Express + Mongoose + Zod)",
+  "description": "Samadhan community and local services API",
   "main": "src/server.js",
   "scripts": {
     "dev": "nodemon src/server.js",
+    "preview:local": "node scripts/preview.mjs",
     "start": "node src/server.js",
     "seed:admin": "node src/seed/admin.seed.js",
     "test": "vitest run",
@@ -17,11 +18,12 @@
     "job:autoclose": "node src/scripts/run-autoclose.js",
     "seed:helpers": "node src/seed/seedHelpers.js",
     "seed:demo": "node src/seed/seedDemo.js",
-    "demo:reset": "node src/seed/authorities.seed.js && node src/seed/seedDemo.js --reset && node src/seed/seedHelpers.js && node src/seed/seedDemo.js && node src/scripts/demo-mode.js on && node src/scripts/verify-data.js",
+    "demo:reset": "node src/seed/authorities.seed.js && node src/seed/seedHelpers.js && node src/seed/seedDemo.js && node src/scripts/demo-mode.js on && node src/scripts/verify-data.js",
     "verify:data": "node src/scripts/verify-data.js",
     "check:env": "node scripts/check-env-example.mjs",
     "check:secrets": "node scripts/secret-scan.mjs",
-    "verify": "npm test && npm run check:env && npm run check:secrets"
+    "test:boot": "node scripts/test-boot.mjs",
+    "verify": "npm test && npm run test:boot && npm run check:env && npm run check:secrets"
   },
   "nodemonConfig": {
     "watch": [

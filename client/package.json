@@ -3,12 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Samadhan client — Phase 0 foundation (React 18 + Vite + Tailwind + shadcn/ui)",
+  "description": "Samadhan bilingual civic reporting and local services app",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:browser": "playwright test",
     "i18n:audit": "node scripts/i18n-audit.mjs",
     "lint:a11y": "eslint src",
     "check-sw": "node scripts/check-sw.mjs",
@@ -18,6 +19,9 @@
     "node": ">=20.19.0"
   },
   "dependencies": {
+    "@fontsource-variable/dm-sans": "^6.0.0",
+    "@fontsource-variable/fraunces": "^6.0.0",
+    "@fontsource-variable/noto-sans-devanagari": "^6.0.0",
     "@radix-ui/react-slot": "^1.5.0",
     "axios": "^1.21.1",
     "class-variance-authority": "^0.7.1",
@@ -26,6 +30,7 @@
     "i18next": "^24.2.3",
     "leaflet": "1.9.4",
     "lucide-react": "^1.79.0",
+    "qrcode.react": "^4.2.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "react-hot-toast": "^2.6.1",
@@ -37,6 +42,7 @@
     "tailwind-merge": "^3.7.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@vite-pwa/assets-generator": "0.2.6",
     "@vitejs/plugin-react": "^4.7.0",
     "autoprefixer": "^10.4.20",

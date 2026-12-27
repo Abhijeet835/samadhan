@@ -3,6 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 
 import { env } from './config/env.js';
+import { requireReady } from './modules/health/health.controller.js';
 import healthRoutes from './modules/health/health.routes.js';
 import userRoutes from './modules/users/user.routes.js';
 import walletRoutes from './modules/wallet/wallet.routes.js';
@@ -31,7 +32,7 @@ const allowedOrigins = (env.clientOrigins?.length ? env.clientOrigins : String(e
   .filter(Boolean);
 
 app.disable('x-powered-by');
-app.set('trust proxy', 1);
+app.set('trust proxy', env.proxyHops || false);
 
 app.use(helmet());
 app.use(
@@ -51,6 +52,7 @@ app.use(express.json({ limit: '100kb' }));
 app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 
 app.use('/api/health', healthRoutes);
+app.use(requireReady);
 app.use('/api/auth', userRoutes);
 app.use('/api/wallet', walletRoutes);
 app.use('/api/issues', issueRoutes);

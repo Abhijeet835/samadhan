@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flame, Inbox, TrendingUp } from 'lucide-react';
+import { Inbox, TrendingUp } from 'lucide-react';
 
 import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
@@ -10,7 +10,7 @@ import { ISSUE_CATEGORIES } from '@/features/global/constants';
 import { currentLang } from '@/features/global/localizeIssue';
 
 const inputClass =
-  'rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-transparent focus:ring-2 focus:ring-blue-500';
+  'rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-transparent focus:ring-2 focus:ring-primary';
 
 export default function TrendingPage() {
   const { t, i18n } = useTranslation();
@@ -24,35 +24,42 @@ export default function TrendingPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
 
+  const active = useRef(null);
+  const [appending, setAppending] = useState(false);
+
   const load = useCallback(async (page = 1, append = false) => {
+    active.current?.abort();
+    const controller = new AbortController();
+    active.current = controller;
+    setAppending(append);
     if (!append) setLoading(true);
     setError(false);
     try {
       const res = await api.get('/issues/trending', {
+        signal: controller.signal,
         params: { page, limit: 12, lang, ...(category ? { category } : {}), ...(city.trim() ? { city: city.trim() } : {}) },
       });
+      if (controller.signal.aborted) return;
       setIssues((prev) => (append ? [...prev, ...res.data.issues] : res.data.issues));
       setPagination(res.data.pagination);
     } catch {
-      setError(true);
+      if (!controller.signal.aborted) setError(true);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) { setLoading(false); setAppending(false); }
     }
   }, [category, city, lang]);
 
   useEffect(() => {
+    setLoading(true);
     const id = setTimeout(() => load(1), city ? 350 : 0);
-    return () => clearTimeout(id);
+    return () => { clearTimeout(id); active.current?.abort(); };
   }, [load, city]);
 
   return (
-    <div className="min-h-screen bg-slate-50 py-8">
-      <div className="mx-auto max-w-6xl px-4">
+    <div className="min-h-screen py-8">
+      <div className="wrap">
         <div className="mb-6">
-          <h1 className="flex items-center gap-2.5 text-3xl font-bold text-slate-900">
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400 to-orange-600 text-white shadow-sm">
-              <Flame className="h-5 w-5" aria-hidden="true" />
-            </span>
+          <h1 className="section-title">
             {t('trending.title')}
           </h1>
           <p className="mt-2 text-slate-600">{t('trending.subtitle')}</p>
@@ -98,7 +105,7 @@ export default function TrendingPage() {
                 <div key={issue._id} className="relative">
                   <IssueCard issue={issue} />
                   {typeof issue.totalReach === 'number' && issue.totalReach > 0 && (
-                    <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-slate-900/85 px-2 py-0.5 text-[10px] font-bold text-teal-300 backdrop-blur">
+                    <span className="mt-2 inline-flex items-center gap-1 px-2 text-xs font-medium text-muted-foreground">
                       <TrendingUp className="h-3 w-3" aria-hidden="true" />
                       {t('trending.reach', { count: issue.totalReach })}
                     </span>
@@ -107,7 +114,7 @@ export default function TrendingPage() {
               ))}
             </div>
             {pagination && pagination.page < pagination.totalPages && (
-              <Button variant="outline" className="mt-6 w-full" onClick={() => load(pagination.page + 1, true)}>
+              <Button variant="outline" className="mt-6 w-full" disabled={appending} onClick={() => load(pagination.page + 1, true)}>
                 {t('common.loadMore')}
               </Button>
             )}

@@ -1,19 +1,13 @@
-// SAMPLE DATA — service providers ONLY (NO retail shops, bakeries, or stationery)
-// across all 9 real-world service categories (5 verified per category = 45 + 2 pending = 47)
-// spanning 14 Indian cities/states, PLUS 8 verified service providers clustered around
-// BIT Mesra / PMC, Ranchi (835215) so the nearby marketplace is demoable.
-// Phones 9000000001..9000000060.
-// Primary Demo Provider login: provider@samadhan.local / Demo@12345
+import { randomBytes } from 'node:crypto';
+import { env } from '../config/env.js';
 import bcrypt from 'bcrypt';
 
 import { connectDB, disconnectDB } from '../config/db.js';
 import User from '../modules/users/user.model.js';
 import Helper from '../modules/helpers/helper.model.js';
-import { ensureWallet } from '../modules/wallet/wallet.service.js';
 import { LOCAL_CATEGORIES } from '../modules/helpers/helper.constants.js';
 import { guardDemoSeed } from './seedGuard.util.js';
 
-guardDemoSeed();
 
 const LOCATIONS = [
   { city: 'Bengaluru', state: 'Karnataka', pincode: '560001', centre: [77.5946, 12.9716] },
@@ -260,7 +254,7 @@ function buildProviders() {
   // 8 verified demo listings inside/around BIT Mesra & PMC, Ranchi.
   BIT_MESRA_PROVIDERS.forEach((p, n) => {
     const seq = 100 + n;
-    const phoneSeq = 41 + n;
+    const phoneSeq = idx + 3 + n;
     list.push({
       email: `helper${seq}@example.org`,
       name: p.name,
@@ -288,19 +282,11 @@ function buildProviders() {
   return list;
 }
 
-async function seed() {
-  await connectDB();
-  // Ensure legacy shop/bakery/stationery sample listings are never left behind on re-seed
-  await Helper.deleteMany({
-    isSample: true,
-    $or: [
-      { categories: { $in: ['GENERAL_STORE', 'SWEETS_BAKERY'] } },
-      { displayName: /Bakery|Mithai|Halwai|OvenCrust|General Store|Kirana|Ration|Provision|Supermarket|Campus Mart|PSS Mart|Xerox|Stationery/i },
-    ],
-  });
-
-  const demoPass = await bcrypt.hash('Demo@12345', 10);
-  const legacyPass = await bcrypt.hash('Helper@12345', 10);
+export async function seedProviders() {
+  guardDemoSeed();
+  const local = env.nodeEnv === 'preview';
+  const demoPass = await bcrypt.hash(local ? 'Demo@12345' : randomBytes(32).toString('hex'), 10);
+  const legacyPass = await bcrypt.hash(randomBytes(32).toString('hex'), 10);
   let created = 0;
   let updated = 0;
 
@@ -317,13 +303,10 @@ async function seed() {
         activeMode: 'LOCAL',
         language: 'en',
       });
-    } else if (user.role !== 'PROVIDER') {
-      user.role = 'PROVIDER';
-      await user.save();
-    }
-    await ensureWallet(user._id);
+    } else if (user.role !== 'PROVIDER') continue;
 
     const existing = await Helper.findOne({ userId: user._id });
+    if (existing && !existing.isSample) continue;
     if (existing) {
       await Helper.updateOne(
         { _id: existing._id },
@@ -355,18 +338,21 @@ async function seed() {
         radiusKm: item.radiusKm,
         verificationStatus: item.verificationStatus,
         isAvailable: item.isAvailable,
-        isSample: true,
+        isSample: !local,
       });
       created += 1;
     }
   }
 
   console.log(`[seed:helpers] ${created} providers created, ${updated} updated/migrated.`);
-  await disconnectDB();
 }
 
-seed().catch(async (error) => {
-  console.error('[seed:helpers] Failed:', error.message);
-  await disconnectDB().catch(() => {});
-  process.exit(1);
-});
+if (import.meta.main) {
+  guardDemoSeed();
+  try {
+    await connectDB();
+    await seedProviders();
+  } finally {
+    await disconnectDB();
+  }
+}

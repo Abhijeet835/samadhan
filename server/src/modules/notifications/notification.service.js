@@ -1,3 +1,4 @@
+import { mailRecipients } from './notification.email.service.js';
 import Notification from './notification.model.js';
 import { ApiError } from '../../utils/apiResponse.js';
 
@@ -6,14 +7,17 @@ import { ApiError } from '../../utils/apiResponse.js';
  * transaction. Failure-isolated: logs and never throws, so a notification
  * problem can never roll back a payment or block a tier/transition.
  */
-export async function notifyUsers({ userIds, type, payload, dedupeKey }) {
+export async function notifyUsers({ userIds, type, payload, dedupeKey, strict = false }) {
   try {
-    const ids = [...new Set((userIds ?? []).map((id) => String(id)).filter(Boolean))];
+    const ids = [...new Set((userIds ?? []).filter(Boolean).map(String))];
     for (let i = 0; i < ids.length; i += 500) {
-      const batch = ids.slice(i, i + 500).map((userId) => ({
+      const recipients = ids.slice(i, i + 500);
+      const sendEmail = await mailRecipients(recipients, type);
+      const batch = recipients.map((userId) => ({
         userId,
         type,
         payload,
+        ...(sendEmail.has(userId) ? { emailState: 'QUEUED', emailDueAt: new Date(), emailAttempts: 0 } : {}),
         ...(dedupeKey ? { dedupeKey } : {}),
       }));
       try {
@@ -22,12 +26,14 @@ export async function notifyUsers({ userIds, type, payload, dedupeKey }) {
         // ordered:false still inserts non-duplicates; ignore duplicate-key noise.
         const writeErrors = error?.writeErrors ?? [];
         const nonDup = writeErrors.filter((e) => e?.code !== 11000);
-        if (error?.code !== 11000 && nonDup.length) {
+        if (nonDup.length || (error?.code !== 11000 && !writeErrors.length)) {
+          if (strict) throw error;
           console.error('[notify] insert failed:', error.message);
         }
       }
     }
   } catch (error) {
+    if (strict) throw error;
     console.error('[notify] fan-out failed:', error.message);
   }
 }
@@ -35,7 +41,7 @@ export async function notifyUsers({ userIds, type, payload, dedupeKey }) {
 export async function listNotifications(userId, { page = 1, limit = 20, unreadOnly = false } = {}) {
   const filter = { userId, ...(unreadOnly ? { readAt: null } : {}) };
   const [items, total, unreadCount] = await Promise.all([
-    Notification.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+    Notification.find(filter).sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
     Notification.countDocuments(filter),
     Notification.countDocuments({ userId, readAt: null }),
   ]);
