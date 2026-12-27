@@ -8,7 +8,8 @@ const STATUS_META = {
   SENT: { icon: MailCheck, className: 'text-emerald-600', key: 'escalation.sent' },
   SIMULATED: { icon: CheckCircle2, className: 'text-blue-600', key: 'escalation.simulated' },
   PENDING: { icon: Clock, className: 'text-amber-600', key: 'escalation.inProgress' },
-  FAILED: { icon: FileWarning, className: 'text-amber-600', key: 'escalation.inProgress' },
+  UNCERTAIN: { icon: FileWarning, className: 'text-amber-800', key: 'escalation.uncertain' },
+  FAILED: { icon: FileWarning, className: 'text-amber-800', key: 'escalation.failed' },
   SKIPPED: { icon: Clock, className: 'text-slate-500', key: 'escalation.noAuthority' },
   CANCELLED: { icon: MailX, className: 'text-slate-400', key: 'escalation.cancelled' },
 };
@@ -29,10 +30,10 @@ export default function EscalationCard({ escalation, language }) {
       : t(meta.key);
 
   return (
-    <Card className="overflow-hidden border-violet-200 bg-gradient-to-br from-violet-50/80 via-white to-blue-50/60">
+    <Card className="overflow-hidden border-primary/15 bg-secondary">
       <CardContent className="pt-6">
         <div className="flex items-start gap-3">
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500 to-blue-600 text-white shadow-sm">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary text-white shadow-sm">
             <Building2 className="h-5 w-5" aria-hidden="true" />
           </span>
           <div className="min-w-0">
@@ -47,14 +48,13 @@ export default function EscalationCard({ escalation, language }) {
           <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
           {statusText}
         </p>
-        {escalation.sentAt && (
+        {escalation.status === 'SENT' && escalation.sentAt && (
           <p className="mt-1 text-xs text-slate-400">
             {t('escalation.dateLabel')}: {formatTxnDate(escalation.sentAt, language)}
           </p>
         )}
 
-        <p className="mt-3 text-xs leading-relaxed text-slate-500">{t('escalation.neutral')}</p>
-        <p className="mt-2 border-t border-violet-100 pt-2 text-[11px] text-slate-400">
+        <p className="mt-2 border-t border-primary/10 pt-2 text-xs text-muted-foreground">
           {t('escalation.notOfficial')}
         </p>
       </CardContent>

@@ -27,7 +27,7 @@ export async function createAuthority(data) {
 export async function updateAuthority(id, data) {
   const patch = { ...data };
   if (patch.cityKeys) patch.cityKeys = patch.cityKeys.map(normaliseCity);
-  const authority = await Authority.findByIdAndUpdate(id, { $set: patch }, { returnDocument: 'after' });
+  const authority = await Authority.findByIdAndUpdate(id, { $set: patch }, { returnDocument: 'after', runValidators: true });
   if (!authority) {
     throw new ApiError('Authority not found.', 404, 'AUTHORITY_NOT_FOUND');
   }
@@ -43,7 +43,10 @@ export async function updateAuthority(id, data) {
 export async function matchAuthority(issue) {
   const cityKey = normaliseCity(issue?.location?.city);
   const category = normalizeIssueCategory(issue?.category);
-  const active = await Authority.find({ isActive: true }).lean();
+  const active = await Authority.find({
+    isActive: true, categories: { $in: [category, '*'] },
+    $or: [{ isFallback: true }, ...(cityKey ? [{ cityKeys: cityKey }] : [])],
+  }).sort({ _id: 1 }).lean();
 
   const cityMatch = (a) => cityKey && a.cityKeys.includes(cityKey);
   const catMatch = (a) => a.categories.includes(category);

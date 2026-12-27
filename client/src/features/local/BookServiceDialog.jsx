@@ -1,214 +1,154 @@
+import { Link, useNavigate } from 'react-router-dom';
+import { useAuth } from '@/context/AuthContext';
 import { useEffect, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
-import { CalendarCheck, Loader2 } from 'lucide-react';
+import { CalendarCheck, Loader2, ShieldCheck } from 'lucide-react';
 
 import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { formatPaise } from '@/features/wallet/money';
-import { useAuth } from '@/context/AuthContext';
 import { getErrorMessage } from '@/lib/errors';
+import { getStateLabel } from '@/lib/indiaLocations';
 
-const SERVICE_SLOTS = [
-  { label: '07:00 AM - 09:00 AM', startHour: 7 },
-  { label: '09:00 AM - 11:00 AM', startHour: 9 },
-  { label: '11:00 AM - 01:00 PM', startHour: 11 },
-  { label: '02:00 PM - 04:00 PM', startHour: 14 },
-  { label: '04:00 PM - 06:00 PM', startHour: 16 },
-  { label: '06:00 PM - 08:00 PM', startHour: 18 },
-  { label: '08:00 PM - 10:00 PM', startHour: 20 },
-];
-
-function localDateStr(offsetDays = 0) {
-  const d = new Date(Date.now() + offsetDays * 86400000);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
-function isSlotPassed(slot, selectedDate) {
-  if (selectedDate !== localDateStr(0)) return false;
-  return new Date().getHours() >= slot.startHour;
-}
-
-export default function BookServiceDialog({ helper, open, onClose, onBooked }) {
+function BookingForm({ helper, initialCategory, onBooked, saving, setSaving }) {
   const { t, i18n } = useTranslation();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const { isAuthenticated, user } = useAuth();
-
-  const today = localDateStr(0);
-  const tomorrow = localDateStr(1);
-  const maxDate = localDateStr(60);
-  const [serviceTitle, setServiceTitle] = useState('');
-  const [scheduledDate, setScheduledDate] = useState(tomorrow);
-  const [timeSlot, setTimeSlot] = useState(SERVICE_SLOTS[1].label);
-  const [address, setAddress] = useState(user?.homeLocation?.address || '');
-  const [city, setCity] = useState(helper?.serviceLocation?.city || user?.homeLocation?.city || '');
-  const [state, setState] = useState(helper?.serviceLocation?.state || user?.homeLocation?.state || '');
+  const [day, setDay] = useState();
+  const [date, setDate] = useState('');
+  const [slot, setSlot] = useState('');
+  const [category, setCategory] = useState(initialCategory || '');
+  const [address, setAddress] = useState('');
   const [notes, setNotes] = useState('');
-  const [balance, setBalance] = useState(null);
-  const [pending, setPending] = useState(false);
-  const [insufficient, setInsufficient] = useState(false);
-  const keyRef = useRef(null);
-
-  const amountPaise = helper?.basePricePaise ?? 29900;
+  const [loading, setLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
+  const [error, setError] = useState('');
+  const [warning, setWarning] = useState('');
+  const request = useRef({});
+  const { city, state } = helper.serviceLocation;
+  const area = [city, getStateLabel(state, i18n.language)].filter(Boolean).join(', ');
 
   useEffect(() => {
-    if (!open) return;
-    keyRef.current = `booking:${crypto.randomUUID()}`;
-    setInsufficient(false);
-    setNotes('');
-    setAddress((prev) => prev || user?.homeLocation?.address || '');
-    setServiceTitle(helper?.displayName?.split('—')[0]?.trim() || t(`local.categories.${helper?.categories?.[0] || 'OTHER_LOCAL'}`));
-    setCity(helper?.serviceLocation?.city || user?.homeLocation?.city || '');
-    setState(helper?.serviceLocation?.state || user?.homeLocation?.state || '');
-    if (isAuthenticated) {
-      api.get('/wallet').then((res) => setBalance(res.data.wallet.balancePaise)).catch(() => {});
-    }
-  }, [open, helper, isAuthenticated, user, t]);
+    const ctl = new AbortController();
+    setLoading(true);
+    setSlot('');
+    setError('');
+    api.get('/bookings/availability', {
+      params: { helperId: helper._id, scheduledDate: date || undefined }, signal: ctl.signal,
+    }).then(({ data }) => {
+      if (ctl.signal.aborted) return;
+      setDay(data);
+      setCategory(prev => data.categories.includes(prev) ? prev : data.categories[0]);
+    }).catch(err => {
+      if (!ctl.signal.aborted) setError(getErrorMessage(err, t));
+    }).finally(() => {
+      if (!ctl.signal.aborted) setLoading(false);
+    });
+    return () => ctl.abort();
+  }, [date, retry, helper._id, t]);
 
-  function handleDateChange(nextDate) {
-    setScheduledDate(nextDate);
-    const active = SERVICE_SLOTS.find((s) => s.label === timeSlot);
-    if (!active || isSlotPassed(active, nextDate)) {
-      const nextValid = SERVICE_SLOTS.find((s) => !isSlotPassed(s, nextDate));
-      if (nextValid) setTimeSlot(nextValid.label);
-    }
-  }
-
-  const allSlotsPassedToday = SERVICE_SLOTS.every((s) => isSlotPassed(s, scheduledDate));
-  const selectedSlotInvalid = allSlotsPassedToday || isSlotPassed(SERVICE_SLOTS.find((s) => s.label === timeSlot) ?? SERVICE_SLOTS[0], scheduledDate);
-
-  async function submit(e) {
-    e.preventDefault();
-    if (!isAuthenticated) {
-      navigate('/login', { state: { from: location.pathname } });
-      return;
-    }
-    if (pending) return;
-    setPending(true);
-    setInsufficient(false);
+  async function submit(event) {
+    event.preventDefault();
+    if (!slot || loading || saving || !day || error || address.trim().length < 3) return;
+    setSaving(true);
+    setWarning('');
+    const body = {
+      helperId: helper._id, category, serviceTitle: t('local.categories.' + category),
+      scheduledDate: day.scheduledDate, timeSlot: slot, serviceAddress: { address: address.trim(), city, state },
+      notes: notes.trim(), amountPaise: day.amountPaise,
+    };
+    const signature = JSON.stringify(body);
+    if (request.current.signature !== signature) request.current = { key: 'booking:' + crypto.randomUUID(), signature };
     try {
-      const res = await api.post('/bookings', {
-        helperId: helper._id,
-        category: helper.categories?.[0],
-        serviceTitle: serviceTitle.trim(),
-        scheduledDate,
-        timeSlot,
-        serviceAddress: { address: address.trim(), city: city.trim(), state: state.trim() },
-        notes: notes.trim(),
-        amountPaise,
-        idempotencyKey: keyRef.current,
-      });
+      const { data } = await api.post('/bookings', { ...body, idempotencyKey: request.current.key });
       toast.success(t('bookings.createdSuccess'));
-      onClose();
-      onBooked?.(res.data.booking);
+      onBooked(data.booking);
     } catch (err) {
-      const code = err.response?.data?.error?.code;
-      if (code === 'INSUFFICIENT_BALANCE') {
-        setInsufficient(true);
-      } else {
-        toast.error(getErrorMessage(err, t));
+      setWarning(getErrorMessage(err, t));
+      if (['BOOKING_SLOT_TAKEN', 'BOOKING_SLOT_INVALID', 'BOOKING_PRICE_CHANGED', 'BOOKING_CATEGORY_INVALID'].includes(err.response?.data?.error?.code)) {
+        setRetry(n => n + 1);
       }
-    } finally {
-      setPending(false);
+      setSaving(false);
     }
   }
 
   return (
-    <Dialog open={open} onClose={() => !pending && onClose()} title={t('bookings.dialogTitle')}>
-      {!isAuthenticated ? (
-        <div className="space-y-4">
-          <p className="text-sm text-slate-600">{t('bookings.loginRequired')}</p>
-          <Button className="w-full bg-teal-700 hover:bg-teal-800" onClick={() => navigate('/login', { state: { from: location.pathname } })}>
-            {t('nav.login')}
-          </Button>
+    <form onSubmit={submit} className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-secondary p-4">
+        <div>
+          <p className="font-bold">{helper.displayName}</p>
+          <p className="mt-0.5 text-sm text-muted-foreground">{area}</p>
         </div>
-      ) : (
-        <form onSubmit={submit} className="space-y-3.5">
-          <div className="rounded-xl border border-teal-100 bg-teal-50/60 p-3 text-sm">
-            <p className="font-bold text-slate-900">{helper?.displayName}</p>
-            <p className="mt-0.5 flex items-center justify-between text-xs text-slate-600">
-              <span>{t('bookings.estimatedFee')}</span>
-              <span className="font-bold tabular-nums text-teal-800">{formatPaise(amountPaise, i18n.language)}</span>
-            </p>
-            {balance !== null && (
-              <p className="mt-0.5 flex items-center justify-between text-xs text-slate-500">
-                <span>{t('support.balanceLabel')}</span>
-                <span className="tabular-nums">{formatPaise(balance, i18n.language)}</span>
-              </p>
-            )}
+        <div className="text-right">
+          <p className="text-lg font-bold text-primary">{formatPaise(day?.amountPaise ?? helper.basePricePaise, i18n.language)}</p>
+          <p className="text-xs text-muted-foreground">{t('bookings.estimatedFee')}</p>
+        </div>
+      </div>
+      <p className="text-sm text-muted-foreground">{t('bookings.direct')}</p>
+      <fieldset disabled={saving} className="space-y-4">
+        {day && <div className="grid gap-3 sm:grid-cols-2">
+          <label className="form-label">{t('bookings.serviceLabel')}
+            <select value={category} onChange={e => setCategory(e.target.value)} className="field-input mt-1.5">
+              {day.categories.map(id => <option key={id} value={id}>{t('local.categories.' + id)}</option>)}
+            </select>
+          </label>
+          <label className="form-label">{t('bookings.dateLabel')}
+            <input type="date" min={day.today} max={day.lastDate} value={date || day.scheduledDate} required className="field-input mt-1.5"
+              onChange={e => { setDate(e.target.value); setWarning(''); setSlot(''); }} />
+          </label>
+        </div>}
+        {loading ? <p role="status" className="text-sm">{t('common.loading')}</p> : error ? (
+          <div className="inline-notice" role="alert">{error}
+            <button type="button" className="text-link" onClick={() => setRetry(n => n + 1)}>{t('common.retry')}</button>
           </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">{t('bookings.serviceLabel')}</label>
-            <input required minLength={2} className="field-input" value={serviceTitle} onChange={(e) => setServiceTitle(e.target.value)} />
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">{t('bookings.dateLabel')}</label>
-              <input required type="date" min={today} max={maxDate} className="field-input" value={scheduledDate} onChange={(e) => handleDateChange(e.target.value)} />
+        ) : day && (
+          <fieldset>
+            <legend className="form-label">{t('bookings.slotLabel')}</legend>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {day.slots.map(s => (
+                <button key={s.label} type="button" disabled={!s.available} aria-pressed={slot === s.label}
+                  className="chip rounded-xl px-1 py-2 text-xs disabled:cursor-not-allowed disabled:bg-muted disabled:font-normal disabled:line-through"
+                  onClick={() => setSlot(s.label)}>
+                  {s.label.replaceAll(':00', '').replace(' - ', ' – ')}
+                </button>
+              ))}
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">{t('bookings.slotLabel')}</label>
-              <select className="field-input" value={timeSlot} onChange={(e) => setTimeSlot(e.target.value)}>
-                {SERVICE_SLOTS.map((s) => {
-                  const passed = isSlotPassed(s, scheduledDate);
-                  return (
-                    <option key={s.label} value={s.label} disabled={passed}>
-                      {passed ? `${s.label} (${t('bookings.slotPassed')})` : s.label}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-          </div>
+            {!day.slots.some(s => s.available) && <p className="mt-2 text-sm text-amber-900">{t('bookings.noTimes')}</p>}
+          </fieldset>
+        )}
+        <label className="form-label">{t('bookings.addressLabel', { area })}
+          <input required minLength={3} maxLength={300} className="field-input mt-1.5" autoComplete="street-address"
+            placeholder={t('bookings.addressPlaceholder')} value={address} onChange={e => setAddress(e.target.value)} />
+        </label>
+        <label className="form-label">{t('bookings.notesLabel')}
+          <textarea rows={2} maxLength={500} className="field-input mt-1.5" placeholder={t('bookings.notesPlaceholder')}
+            value={notes} onChange={e => setNotes(e.target.value)} />
+        </label>
+      </fieldset>
+      <p className="flex gap-2 text-xs leading-relaxed text-muted-foreground"><ShieldCheck size={16} className="shrink-0" />{t('bookings.private')}</p>
+      {warning && <p className="inline-notice" role="alert">{warning}</p>}
+      <Button type="submit" disabled={!slot || !category || saving || loading || !!error || address.trim().length < 3} className="w-full">
+        {saving ? <Loader2 className="animate-spin" /> : <CalendarCheck />}{t('bookings.confirmCta')}
+      </Button>
+    </form>
+  );
+}
 
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">{t('bookings.addressLabel')}</label>
-            <input required minLength={3} className="field-input" placeholder={t('bookings.addressPlaceholder')} value={address} onChange={(e) => setAddress(e.target.value)} />
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            <input className="field-input" placeholder={t('report.fields.cityLabel')} value={city} onChange={(e) => setCity(e.target.value)} />
-            <input className="field-input" placeholder={t('report.fields.stateLabel')} value={state} onChange={(e) => setState(e.target.value)} />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">{t('bookings.notesLabel')}</label>
-            <textarea rows={2} maxLength={400} className="field-input" placeholder={t('bookings.notesPlaceholder')} value={notes} onChange={(e) => setNotes(e.target.value)} />
-          </div>
-
-          {!helper?.isAvailable && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-800">
-              {t('bookings.helperUnavailable')}
-            </div>
-          )}
-
-          {(insufficient || (balance !== null && balance < amountPaise)) && (
-            <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">
-              <p className="font-semibold">{t('support.insufficient')}</p>
-              <Link to="/wallet" className="mt-1 inline-block font-bold underline">{t('support.goToWallet')}</Link>
-            </div>
-          )}
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={onClose} disabled={pending}>{t('common.cancel')}</Button>
-            <Button
-              type="submit"
-              disabled={pending || !helper?.isAvailable || selectedSlotInvalid || (balance !== null && balance < amountPaise)}
-              className="gap-1.5 bg-teal-700 hover:bg-teal-800"
-            >
-              {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : <CalendarCheck className="h-4 w-4" />}
-              {t('bookings.confirmCta', { amount: formatPaise(amountPaise, i18n.language) })}
-            </Button>
-          </div>
-        </form>
+export default function BookServiceDialog({ helper, initialCategory, open, onClose, onBooked }) {
+  const { t } = useTranslation();
+  const [saving, setSaving] = useState(false);
+  const { isAuthenticated } = useAuth();
+  const navigate = useNavigate();
+  return (
+    <Dialog open={open} onClose={() => !saving && onClose()} title={t('bookings.dialogTitle')} maxWidth="max-w-xl">
+      {isAuthenticated ? <BookingForm helper={helper} initialCategory={initialCategory} onBooked={booking => {
+        onBooked?.(booking);
+        navigate('/my-activity?tab=bookings');
+      }} saving={saving} setSaving={setSaving} /> : (
+        <>
+          <p className="mb-5 text-muted-foreground">{t('bookings.loginRequired')}</p>
+          <Button asChild><Link to="/login" state={{ from: '/local/helpers/' + helper._id }}>{t('nav.login')}</Link></Button>
+        </>
       )}
     </Dialog>
   );

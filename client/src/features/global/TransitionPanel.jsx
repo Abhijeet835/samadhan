@@ -7,8 +7,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 // Mirrors the backend lifecycle table (server/src/modules/issues/issue.service.js).
 const ALLOWED = {
   ACTIVE: ['ACKNOWLEDGED', 'IN_PROGRESS', 'RESOLVED', 'REJECTED'],
-  ACKNOWLEDGED: ['IN_PROGRESS', 'RESOLVED'],
-  IN_PROGRESS: ['RESOLVED'],
+  ACKNOWLEDGED: ['IN_PROGRESS', 'RESOLVED', 'REJECTED'],
+  IN_PROGRESS: ['RESOLVED', 'REJECTED'],
   RESOLVED: ['CLOSED', 'ACTIVE'],
   CLOSED: [],
   REJECTED: [],
@@ -39,6 +39,10 @@ export default function TransitionPanel({ issue, viewer, onTransition }) {
       setError(t('issues.transitions.selectRequired'));
       return;
     }
+    if (status === 'REJECTED' && note.trim().length < 10) {
+      setError(t('admin.rejectReason'));
+      return;
+    }
     setPending(true);
     setError(null);
     const result = await onTransition(status, note);
@@ -66,7 +70,7 @@ export default function TransitionPanel({ issue, viewer, onTransition }) {
               id="transition-status"
               value={status}
               onChange={(e) => setStatus(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-transparent focus:ring-2 focus:ring-blue-500"
+              className="field-input"
             >
               <option value="">{t('issues.transitions.selectPlaceholder')}</option>
               {options.map((s) => (
@@ -76,22 +80,26 @@ export default function TransitionPanel({ issue, viewer, onTransition }) {
           </div>
           <div>
             <label htmlFor="transition-note" className="mb-1 block text-sm font-medium text-slate-700">
-              {t('issues.transitions.noteLabel')}
+              {status === 'REJECTED' ? t('admin.rejectReason') : t('issues.transitions.noteLabel')}
             </label>
             <textarea
               id="transition-note"
               value={note}
               onChange={(e) => setNote(e.target.value)}
+              required={status === 'REJECTED'}
+              minLength={status === 'REJECTED' ? 10 : 0}
               maxLength={500}
               rows={2}
               placeholder={t('issues.transitions.notePlaceholder')}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-transparent focus:ring-2 focus:ring-blue-500"
+              className="field-input"
             />
           </div>
+          {status === 'REJECTED' && <p className="inline-notice">{t('admin.rejectSummary')}</p>}
+          {['ACKNOWLEDGED', 'IN_PROGRESS'].includes(status) && <p className="inline-notice">{t('ops.approvalHint')}</p>}
           {error && (
             <p role="alert" className="text-sm font-medium text-red-600">{error}</p>
           )}
-          <Button type="submit" disabled={pending || !status}>
+          <Button type="submit" variant={status === 'REJECTED' ? 'destructive' : 'default'} disabled={pending || !status}>
             {pending ? t('common.loading') : t('issues.transitions.submit')}
           </Button>
         </form>

@@ -73,7 +73,10 @@ describe('GET /api/issues/map', () => {
 
     expect((await request(app).get('/api/issues/map?west=77.5')).status).toBe(400);
     expect((await request(app).get('/api/issues/map?west=77.5&south=12.9&east=77.7&north=13.0')).status).toBe(200);
-    const tooBig = await request(app).get('/api/issues/map?west=70&south=10&east=80&north=20');
+    const overview = await request(app).get('/api/issues/map?west=66&south=5&east=100&north=38');
+    expect(overview.status).toBe(200);
+    expect(overview.body.data.items.length).toBeGreaterThan(0);
+    const tooBig = await request(app).get('/api/issues/map?west=40&south=10&east=100&north=20');
     expect(tooBig.status).toBe(400);
     expect(tooBig.body.error.code).toBe('BBOX_TOO_LARGE');
     const invalid = await request(app).get('/api/issues/map?west=78&south=12&east=77&north=13');
@@ -158,19 +161,19 @@ describe('Notifications', () => {
     for (const s of supporters) {
       await request(app).post(`/api/issues/${issue._id}/support`).set('Authorization', `Bearer ${tokenFor(s)}`).send({ idempotencyKey: `s:${Math.random()}` });
     }
-    await Settings.updateOne({ key: 'tier1Paise' }, { $set: { value: 700 } });
+    await Issue.updateOne({ _id: issue._id }, { $set: { thresholdTarget: 3 } });
     const results = await Promise.all(Array.from({ length: 20 }, () => checkTiers(issue._id)));
     await Promise.all(results.map((r) => r.done));
     await new Promise((r) => setTimeout(r, 100));
 
     const audience = [reporter._id, ...supporters.map((s) => s._id)];
     for (const uid of audience) {
-      expect(await Notification.countDocuments({ userId: uid, type: 'TIER_1_REACHED', 'payload.issueId': String(issue._id) })).toBe(1);
+      expect(await Notification.countDocuments({ userId: uid, type: 'EXPLOSION_TRIGGERED', 'payload.issueId': String(issue._id) })).toBe(1);
     }
     await Settings.updateOne({ key: 'tier1Paise' }, { $set: { value: 20000 } });
   });
 
-  it('transition notifies reporter + supporters excluding actor; REJECTED carries per-user refundPaise', async () => {
+  it('transition notifies reporter + supporters excluding actor; free reports do not claim a refund', async () => {
     const admin = await makeUser({ role: 'ADMIN' });
     const reporter = await funded();
     const supporter = await funded();
@@ -187,10 +190,10 @@ describe('Notifications', () => {
     await new Promise((r) => setTimeout(r, 80));
     const rn = await Notification.findOne({ userId: reporter._id, type: 'ISSUE_REJECTED' });
     const sn = await Notification.findOne({ userId: supporter._id, type: 'ISSUE_REJECTED' });
-    expect(rn.payload.refundPaise).toBe(500);
-    expect(sn.payload.refundPaise).toBe(100);
+    expect(rn.payload.refundPaise).toBeUndefined();
+    expect(sn.payload.refundPaise).toBeUndefined();
     const refundTxn = await WalletTxn.findOne({ userId: supporter._id, type: 'REFUND', issueId: issue._id });
-    expect(sn.payload.refundPaise).toBe(refundTxn.amountPaise);
+    expect(refundTxn).toBeNull();
     expect(JSON.stringify(rn.payload)).not.toContain(reporter.email);
   });
 

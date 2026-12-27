@@ -2,16 +2,20 @@
 // Safety: only VERIFIED non-hidden helpers in search; phone revealed ONLY
 // after Connect (rolling 24 h, max 10); seeker PII never exposed to helpers.
 
+import mongoose from 'mongoose';
+import { requireOwnedImages } from '../uploads/uploads.service.js';
+import { isCloudinaryConfigured } from '../../config/cloudinary.js';
 import Helper from './helper.model.js';
 import Connection from './connection.model.js';
 import Review from './review.model.js';
 import HelperFlag from './helperFlag.model.js';
+import { SERVICE_SLOTS } from '../bookings/booking.slots.js';
 import Booking from '../bookings/booking.model.js';
-import { buildProviderTextFilter } from '../bookings/booking.service.js';
+import { INDIA_STATES_AND_UTS, normalizeIndianState } from '../../constants/indiaLocations.js';
 import User from '../users/user.model.js';
 import AuditLog from '../tiers/auditLog.model.js';
 import { notifyUsers } from '../notifications/notification.service.js';
-import { getCommissionPercent, getSetting } from '../wallet/wallet.service.js';
+import { getSetting } from '../wallet/wallet.service.js';
 import { ApiError } from '../../utils/apiResponse.js';
 import {
   AUTO_HIDE_FLAG_THRESHOLD,
@@ -33,7 +37,7 @@ function toDisplayName(name) {
   return `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
 }
 
-const OWNER_FIELDS = ['displayName', 'photoUrl', 'phone', 'categories', 'experienceYears', 'bio', 'priceHint', 'basePricePaise', 'serviceLocation', 'radiusKm', 'isAvailable'];
+const OWNER_FIELDS = ['displayName', 'photoUrl', 'phone', 'categories', 'experienceYears', 'bio', 'priceHint', 'basePricePaise', 'serviceLocation', 'radiusKm', 'isAvailable', 'schedule'];
 
 function pickOwnerFields(data) {
   const patch = {};
@@ -47,16 +51,15 @@ function pickOwnerFields(data) {
 }
 
 export async function getHelperMeta() {
-  const [disabled, commissionPercent] = await Promise.all([
-    getSetting('disabledHelperCategories'),
-    getCommissionPercent(),
-  ]);
+  const disabled = await getSetting('disabledHelperCategories');
   const disabledSet = new Set(disabled ?? []);
   return {
     categories: LOCAL_CATEGORIES.filter((c) => !disabledSet.has(c)),
     radii: [...SEARCH_RADII_KM],
     dailyConnectLimit: DAILY_CONNECT_LIMIT,
-    commissionPercent,
+    photosEnabled: isCloudinaryConfigured,
+    commissionPercent: 0,
+    serviceSlots: SERVICE_SLOTS,
   };
 }
 
@@ -76,9 +79,10 @@ export async function registerHelper(userId, data) {
   if (await Helper.findOne({ userId })) {
     throw new ApiError('You already have a helper profile.', 409, 'HELPER_PROFILE_EXISTS');
   }
-  assertNoContactInfo({ displayName: data.displayName, bio: data.bio, priceHint: data.priceHint });
+  assertNoContactInfo({ displayName: data.displayName, bio: data.bio, priceHint: data.priceHint, city: data.serviceLocation?.city, state: data.serviceLocation?.state });
   await assertCategoriesEnabled(data.categories);
 
+  if (data.photoUrl) await requireOwnedImages(userId, [data.photoUrl]);
   const patch = pickOwnerFields(data);
   let helper;
   try {
@@ -120,8 +124,9 @@ export async function updateMyHelper(userId, data) {
   const helper = await Helper.findOne({ userId });
   if (!helper) throw new ApiError('Helper profile not found.', 404, 'HELPER_PROFILE_NOT_FOUND');
 
-  assertNoContactInfo({ displayName: data.displayName, bio: data.bio, priceHint: data.priceHint });
+  assertNoContactInfo({ displayName: data.displayName, bio: data.bio, priceHint: data.priceHint, city: data.serviceLocation?.city, state: data.serviceLocation?.state });
   await assertCategoriesEnabled(data.categories);
+  if (data.photoUrl) await requireOwnedImages(userId, [data.photoUrl]);
   const patch = pickOwnerFields(data);
 
   const plain = helper.toObject();
@@ -139,7 +144,7 @@ export async function updateMyHelper(userId, data) {
     }
   }
 
-  const updated = await Helper.findByIdAndUpdate(helper._id, { $set: patch }, { returnDocument: 'after' });
+  const updated = await Helper.findByIdAndUpdate(helper._id, { $set: patch }, { returnDocument: 'after', runValidators: true });
   if (patch.verificationStatus === 'PENDING' && helper.verificationStatus !== 'PENDING') {
     void notifyUsers({ userIds: [userId], type: 'HELPER_REVERIFICATION_REQUIRED', payload: { helperId: String(helper._id) } }).catch(() => {});
   }
@@ -186,14 +191,61 @@ export async function getHelperDashboard(userId, { page = 1, limit = 10 } = {}) 
   };
 }
 
+function esc(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const SERVICE_TERMS = {
+  CAB_AUTO: 'taxi cab auto driver ride टैक्सी कैब ऑटो चालक ड्राइवर',
+  PLUMBER_ELECTRICIAN: 'plumber plumbing electrician wiring electrical pipe tap प्लंबर प्लम्बिंग नल पाइप बिजली इलेक्ट्रीशियन',
+  APPLIANCE_REPAIR: 'ac fridge washing machine refrigerator appliance repair cooling एसी फ्रिज मशीन उपकरण मरम्मत',
+  GARAGE_MECHANIC: 'vehicle mechanic garage car bike scooter गाड़ी गैराज गैरेज मैकेनिक बाइक कार',
+  HOUSE_CLEANING: 'clean cleaning housekeeping pest सफाई कीट',
+  CARPENTER: 'wood door furniture carpenter locksmith carpentry बढ़ई फर्नीचर लकड़ी चाबी ताला',
+  PAINTER: 'painter painting paint waterproofing रंग पुताई पेंटर पेंटिंग',
+  PACKERS_MOVERS: 'packers movers shifting moving transport पैकर्स मूवर्स शिफ्टिंग सामान',
+  OTHER_LOCAL: 'other अन्य',
+};
+const areas = INDIA_STATES_AND_UTS.flatMap(entry => [entry, ...entry.cities]);
+
+// Match combinations like "बेंगलुरु में बिजली" even when the provider
+// wrote an English bio. Keep location, category and radius filters independent.
+export function buildProviderTextFilter({ state, city, q }, disabled = []) {
+  const match = {};
+  if (state) match['serviceLocation.state'] = new RegExp(`^${esc(normalizeIndianState(state))}$`, 'i');
+  if (city) match['serviceLocation.city'] = new RegExp(esc(city), 'i');
+  const terms = [...new Set((q || '').toLowerCase().trim().split(/[\s,]+/)
+    .filter(term => term && !['in', 'near', 'में', 'के', 'पास', '&'].includes(term)))];
+  if (terms.length) {
+    match.$and = terms.map(term => {
+      const places = areas.filter(({ nameEn, nameHi }) => nameEn.toLowerCase() === term || nameHi === term)
+        .flatMap(({ nameEn, nameHi }) => [nameEn, nameHi]);
+      const area = new RegExp([term, ...places].map(esc).join('|'), 'i');
+      const rx = new RegExp(esc(term), 'i');
+      const cats = LOCAL_CATEGORIES.filter(key => !disabled.includes(key) &&
+        SERVICE_TERMS[key].split(' ').some(word => word === term || (term.length > 2 && word.startsWith(term))));
+      return { $or: [
+        { displayName: rx }, { bio: rx },
+        { 'serviceLocation.city': area }, { 'serviceLocation.state': area },
+        ...(cats.length ? [{ categories: { $in: cats } }] : []),
+      ] };
+    });
+  }
+  return match;
+}
+
 /**
  * Provider search: supports BOTH nearby geo search (lat/lng provided, with
  * dual radius check) AND nationwide directory browsing (state/city/category/q
  * without GPS), so seeded providers are always visible. NEVER leaks phone.
  */
 export async function searchHelpers({ category, lat, lng, state, city, q, radiusKm = 5, sort, page = 1, limit = 12 }) {
+  const disabled = await getSetting('disabledHelperCategories');
+  if (category && disabled.includes(category)) {
+    return { items: [], pagination: { page, limit, total: 0, totalPages: 1 } };
+  }
   const hasGeo = Number.isFinite(lat) && Number.isFinite(lng);
-  const textMatch = buildProviderTextFilter({ state, city, q });
+  const textMatch = buildProviderTextFilter({ state, city, q }, disabled);
   const baseQuery = {
     verificationStatus: 'VERIFIED',
     isHidden: false,
@@ -227,13 +279,23 @@ export async function searchHelpers({ category, lat, lng, state, city, q, radius
     : [{ $match: baseQuery }];
 
   pipeline.push(
-    { $sort: sortStage },
+    { $lookup: {
+      from: User.collection.name, localField: 'userId', foreignField: '_id',
+      pipeline: [{ $match: { isActive: true } }, { $project: { _id: 1 } }], as: 'owner',
+    } },
+    { $match: { 'owner.0': { $exists: true } } },
+    { $unset: 'owner' },
+    ...(disabled.length ? [
+      { $set: { categories: { $filter: { input: '$categories', cond: { $not: [{ $in: ['$$this', disabled] }] } } } } },
+      { $match: { 'categories.0': { $exists: true } } },
+    ] : []),
+    { $sort: { isAvailable: -1, isSample: 1, ...sortStage, _id: -1 } },
     {
       $facet: {
         items: [
           { $skip: (page - 1) * limit },
           { $limit: limit },
-          { $project: { phone: 0, userId: 0, rejectionReason: 0, flagCount: 0, __v: 0 } },
+          { $project: { phone: 0, userId: 0, totalEarningsPaise: 0, rejectionReason: 0, flagCount: 0, reservationVersion: 0, __v: 0 } },
           ...(hasGeo ? [{ $addFields: { distanceM: { $round: ['$distanceM', 0] } } }] : []),
         ],
         total: [{ $count: 'n' }],
@@ -264,14 +326,18 @@ export async function getHelperById(helperId, viewerUserId, { page = 1, limit = 
   const viewer = viewerUserId ? await User.findById(viewerUserId).select('role').lean() : null;
   const isOwner = viewerUserId && String(helper.userId) === String(viewerUserId);
   const isAdmin = viewer?.role === 'ADMIN';
-  if ((helper.verificationStatus !== 'VERIFIED' || helper.isHidden) && !isOwner && !isAdmin) {
+  if (!isOwner && !isAdmin && (helper.verificationStatus !== 'VERIFIED' || helper.isHidden ||
+      !await User.exists({ _id: helper.userId, isActive: true }))) {
     throw new ApiError('Helper not found.', 404, 'HELPER_NOT_FOUND');
   }
 
   // phone NEVER appears here — even for the owner (dashboard/PATCH only).
-  const { phone, userId, rejectionReason, flagCount, ...publicProfile } = helper;
+  const { phone, userId, rejectionReason, flagCount, totalEarningsPaise, ...publicProfile } = helper;
   if (!isOwner && !isAdmin) {
     publicProfile.serviceLocation = publicServiceLocation(helper.serviceLocation);
+    const disabled = await getSetting('disabledHelperCategories');
+    publicProfile.categories = helper.categories.filter(c => !disabled.includes(c));
+    if (!publicProfile.categories.length) throw new ApiError('Provider not found.', 404, 'HELPER_NOT_FOUND');
   }
 
   const [breakdownAgg, reviews, totalReviews] = await Promise.all([
@@ -302,7 +368,7 @@ export async function getHelperById(helperId, viewerUserId, { page = 1, limit = 
   if (viewerUserId) {
     const [connected, booked, flagged, myReview] = await Promise.all([
       Connection.exists({ seekerId: viewerUserId, helperId }),
-      Booking.exists({ consumerId: viewerUserId, helperId }),
+      Booking.exists({ consumerId: viewerUserId, helperId, status: 'COMPLETED' }),
       HelperFlag.exists({ userId: viewerUserId, helperId }),
       Review.findOne({ helperId, seekerId: viewerUserId }).lean(),
     ]);
@@ -331,7 +397,7 @@ export async function getHelperById(helperId, viewerUserId, { page = 1, limit = 
 
 function connectResponse(helper, windowCount) {
   return {
-    phone: helper.phone,
+    phone: helper.isSample ? null : helper.phone,
     whatsappUrl: helper.isSample
       ? null
       : `https://wa.me/91${helper.phone}?text=${encodeURIComponent('Hi, I found your service on Samadhan and would like to enquire.')}`,
@@ -341,123 +407,92 @@ function connectResponse(helper, windowCount) {
   };
 }
 
-// Per-seeker serialization so insert-then-count is race-safe: 15 parallel
-// connects yield exactly 10 successes (single-process prototype scale).
-// 7.1: the Map entry is removed once its tail settles and nothing newer replaced it.
-const connectLocks = new Map();
-function withSeekerLock(seekerId, fn) {
-  const prev = connectLocks.get(seekerId) ?? Promise.resolve();
-  const next = prev.then(fn, fn);
-  const tail = next.catch(() => {});
-  connectLocks.set(seekerId, tail);
-  tail.finally(() => {
-    if (connectLocks.get(seekerId) === tail) connectLocks.delete(seekerId);
-  });
-  return next;
-}
-
-/**
- * Connect-before-contact. Override #3:
- * (a) a connection within 24 h re-reveals the phone with NO new row/quota/count;
- * (b) connectCount counts DISTINCT seekers (first-ever pair only);
- * (c) insert first, then count the rolling window; over limit → delete + 429.
- */
+// A write on the seeker's account serializes the rolling quota across API
+// instances. A concurrent retry sees the first connection after commit.
 export async function connectHelper({ seekerId, helperId }) {
-  const helper = await Helper.findById(helperId);
-  if (!helper || helper.verificationStatus !== 'VERIFIED' || helper.isHidden) {
-    throw new ApiError('Helper not found.', 404, 'HELPER_NOT_FOUND');
-  }
-  if (String(helper.userId) === String(seekerId)) {
-    throw new ApiError('You cannot connect to your own helper profile.', 409, 'CANNOT_CONNECT_SELF');
-  }
+  const { contact, event } = await mongoose.connection.transaction(async (session) => {
+    const seeker = await User.findOneAndUpdate(
+      { _id: seekerId, isActive: true }, { $inc: { __v: 1 } }, { session, timestamps: false },
+    ).select('name');
+    if (!seeker) throw new ApiError('Inactive account.', 403, 'ACCOUNT_DISABLED');
 
-  const windowStart = new Date(Date.now() - CONNECT_WINDOW_MS);
-  return withSeekerLock(seekerId, async () => {
-    const recent = await Connection.findOne({ seekerId, helperId, createdAt: { $gte: windowStart } }).sort({ createdAt: -1 });
-    if (recent) {
-      const count = await Connection.countDocuments({ seekerId, createdAt: { $gte: windowStart } });
-      return connectResponse(helper, count);
+    const helper = await Helper.findOne({ _id: helperId, verificationStatus: 'VERIFIED', isHidden: false }).session(session);
+    if (!helper || !await User.exists({ _id: helper.userId, isActive: true }).session(session)) {
+      throw new ApiError('Helper not found.', 404, 'HELPER_NOT_FOUND');
     }
-
-    const firstEver = !(await Connection.exists({ seekerId, helperId }));
-    const [connection] = await Connection.create([{ seekerId, helperId }]);
-    const count = await Connection.countDocuments({ seekerId, createdAt: { $gte: windowStart } });
-    if (count > DAILY_CONNECT_LIMIT) {
-      await Connection.deleteOne({ _id: connection._id });
-      throw new ApiError('Daily connect limit reached (10 per 24 hours).', 429, 'CONNECT_LIMIT_EXCEEDED');
+    if (String(helper.userId) === String(seekerId)) {
+      throw new ApiError('You cannot connect to yourself.', 409, 'CANNOT_CONNECT_SELF');
     }
-    if (firstEver) {
-      await Helper.updateOne({ _id: helperId }, { $inc: { connectCount: 1 } });
-      // Provider inbox: WHO contacted me. Masked seeker name only (never PII),
-      // fire-and-forget after the connection is committed.
-      const seeker = await User.findById(seekerId).select('name').lean();
-      void notifyUsers({
-        userIds: [helper.userId],
-        type: 'HELPER_NEW_CONNECT',
-        payload: { helperId: String(helperId), seekerName: toDisplayName(seeker?.name) },
+    const disabled = await getSetting('disabledHelperCategories');
+    if (!helper.isAvailable || !helper.categories.some(c => !disabled.includes(c))) {
+      throw new ApiError('Provider unavailable.', 409, 'HELPER_UNAVAILABLE');
+    }
+    const recent = { seekerId, createdAt: { $gte: new Date(Date.now() - CONNECT_WINDOW_MS) } };
+    const count = await Connection.countDocuments(recent).session(session);
+    if (helper.isSample || await Connection.exists({ ...recent, helperId }).session(session)) {
+      return { contact: connectResponse(helper, count) };
+    }
+    if (count >= DAILY_CONNECT_LIMIT) {
+      throw new ApiError('Daily contact limit reached.', 429, 'CONNECT_LIMIT_EXCEEDED');
+    }
+    const first = !await Connection.exists({ seekerId, helperId }).session(session);
+    const [connection] = await Connection.create([{ seekerId, helperId }], { session });
+    if (first) {
+      await Helper.updateOne({ _id: helperId }, { $inc: { connectCount: 1 } }, { session });
+    }
+    return {
+      contact: connectResponse(helper, count + 1),
+      event: first && {
+        userIds: [helper.userId], type: 'HELPER_NEW_CONNECT',
+        payload: { helperId: String(helperId), seekerName: toDisplayName(seeker.name) },
         dedupeKey: `connect:${connection._id}`,
-      }).catch(() => {});
-    }
-    return connectResponse(helper, count);
+      },
+    };
   });
+  if (event) await notifyUsers(event);
+  return contact;
 }
 
 export async function upsertReview({ seekerId, helperId, rating, comment }) {
-  const helper = await Helper.findById(helperId);
-  if (!helper || helper.verificationStatus !== 'VERIFIED' || helper.isHidden) {
-    throw new ApiError('Helper not found.', 404, 'HELPER_NOT_FOUND');
-  }
-  if (String(helper.userId) === String(seekerId)) {
-    throw new ApiError('You cannot review your own helper profile.', 409, 'CANNOT_REVIEW_SELF');
-  }
   assertNoContactInfo({ comment });
-  const [hasConnected, hasBooked] = await Promise.all([
-    Connection.exists({ seekerId, helperId }),
-    Booking.exists({ consumerId: seekerId, helperId }),
-  ]);
-  if (!hasConnected && !hasBooked) {
-    throw new ApiError('Connect or book with this provider before leaving a review.', 403, 'CONNECTION_REQUIRED');
-  }
-
-  const existing = await Review.findOne({ helperId, seekerId });
-  let review;
-  let updated;
-  if (existing) {
-    existing.rating = rating;
-    existing.comment = comment ?? '';
-    await existing.save();
-    review = existing;
-    updated = true;
-  } else {
-    try {
-      review = await Review.create({ helperId, seekerId, rating, comment: comment ?? '' });
-      updated = false;
-    } catch (error) {
-      // 7.1: parallel first reviews — the unique pair index wins; retry as edit.
-      if (error?.code !== 11000) throw error;
-      const winner = await Review.findOne({ helperId, seekerId });
-      if (!winner) throw error;
-      winner.rating = rating;
-      winner.comment = comment ?? '';
-      await winner.save();
-      review = winner;
-      updated = true;
+  const result = await mongoose.connection.transaction(async (session) => {
+    // Serialize rating changes for this provider across API instances. The
+    // helper update and the review commit together, even on concurrent edits.
+    const helper = await Helper.findOneAndUpdate(
+      { _id: helperId, verificationStatus: 'VERIFIED', isHidden: false },
+      { $inc: { __v: 1 } }, { session },
+    );
+    if (!helper) throw new ApiError('Helper not found.', 404, 'HELPER_NOT_FOUND');
+    if (String(helper.userId) === String(seekerId)) {
+      throw new ApiError('You cannot review your own listing.', 409, 'CANNOT_REVIEW_SELF');
     }
-  }
+    if (!await Booking.exists({ consumerId: seekerId, helperId, status: 'COMPLETED' }).session(session)) {
+      throw new ApiError('Complete a booking before leaving a review.', 403, 'COMPLETED_BOOKING_REQUIRED');
+    }
 
-  // Override #6: recompute from aggregation — averages never drift on edits.
-  const [agg] = await Review.aggregate([
-    { $match: { helperId: review.helperId } },
-    { $group: { _id: null, avg: { $avg: '$rating' }, count: { $sum: 1 } } },
-  ]);
-  const ratingAvg = Math.round((agg?.avg ?? 0) * 100) / 100;
-  const ratingCount = agg?.count ?? 0;
-  await Helper.updateOne({ _id: helperId }, { $set: { ratingAvg, ratingCount } });
+    const review = await Review.findOne({ helperId, seekerId }).session(session) ?? new Review({ helperId, seekerId });
+    const updated = !review.isNew;
+    review.rating = rating;
+    review.comment = comment ?? '';
+    await review.save({ session });
 
-  if (!updated) {
-    void notifyUsers({ userIds: [helper.userId], type: 'HELPER_NEW_REVIEW', payload: { helperId: String(helperId), rating } }).catch(() => {});
+    const [agg] = await Review.aggregate([
+      { $match: { helperId: helper._id } },
+      { $group: { _id: null, avg: { $avg: '$rating' }, count: { $sum: 1 } } },
+    ]).session(session);
+    const ratingAvg = Math.round(agg.avg * 100) / 100;
+    const ratingCount = agg.count;
+    await Helper.updateOne({ _id: helperId }, { $set: { ratingAvg, ratingCount } }, { session });
+    return { owner: helper.userId, review, ratingAvg, ratingCount, updated };
+  });
+  const { owner, ...response } = result;
+  if (!response.updated) {
+    await notifyUsers({
+      userIds: [owner], type: 'HELPER_NEW_REVIEW', payload: { helperId: String(helperId), rating },
+      dedupeKey: `review:${response.review._id}`,
+    });
   }
-  return { review, ratingAvg, ratingCount, updated };
+  return response;
 }
 
 export async function flagHelper({ userId, helperId, reason }) {
@@ -505,7 +540,7 @@ export async function getMyConnectedHelpers(seekerId, { page = 1, limit = 10 } =
   const pageIds = ids.slice((page - 1) * limit, page * limit);
 
   const [helpers, myReviews] = await Promise.all([
-    Helper.find({ _id: { $in: pageIds } }).select('-phone -userId -rejectionReason -flagCount').lean(),
+    Helper.find({ _id: { $in: pageIds }, verificationStatus: 'VERIFIED', isHidden: false }).select('-phone -userId -totalEarningsPaise -rejectionReason -flagCount').lean(),
     Review.find({ seekerId, helperId: { $in: pageIds } }).select('helperId').lean(),
   ]);
   const reviewed = new Set(myReviews.map((r) => String(r.helperId)));

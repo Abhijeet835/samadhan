@@ -38,8 +38,6 @@ const { testEnv } = vi.hoisted(() => ({
     telegramBotToken: '',
     telegramChatId: '',
     redditSubreddit: '',
-    uploadPostApiKey: '',
-    uploadPostUser: '',
     redditClientId: '',
     redditClientSecret: '',
     redditRefreshToken: '',
@@ -50,6 +48,7 @@ vi.mock('../../config/env.js', () => ({ env: testEnv, isProduction: false }));
 
 import app from '../../app.js';
 import User from '../users/user.model.js';
+import AiUsage from '../issues/aiUsage.model.js';
 import Issue from '../issues/issue.model.js';
 import Authority from '../authorities/authority.model.js';
 import SocialPost from './socialPost.model.js';
@@ -58,12 +57,14 @@ import { ensureDefaultSettings, ensureWallet } from '../wallet/wallet.service.js
 import { createIssue, transitionIssue } from '../issues/issue.service.js';
 import { createTokenPayload, generateAccessToken } from '../../utils/jwt.util.js';
 import {
+  reconcileSubmissions,
   generateBundle,
   getTrending,
   incrementShareClick,
   publishPost,
   regeneratePost,
   takedownIssuePosts,
+  takedownPost,
 } from './social.service.js';
 
 let replSet;
@@ -93,17 +94,22 @@ const makeIssue = async (reporter, overrides = {}) =>
     },
     reporterId: reporter._id,
     tier: 0,
-    status: 'ACTIVE',
+    status: 'ACKNOWLEDGED',
     photos: ['https://res.cloudinary.com/test/image/upload/v1/test.jpg'],
-    fundPaise: 500,
-    supporterCount: 1,
+    fundPaise: 0,
+    thresholdTarget: 3,
+    supporterCount: overrides.tier > 0 ? 3 : 1,
+    explosionTriggered: overrides.tier > 0,
     ...overrides,
   });
 
 const tokenFor = (user) => generateAccessToken(createTokenPayload(user));
 
 function resetTestEnv() {
+  testEnv.bufferImageAssetId = '';
+  testEnv.enableLiveOutreach = true;
   testEnv.geminiApiKey = '';
+  testEnv.aiDailyLimit = 100;
   testEnv.bufferApiKey = '';
   testEnv.bufferChannelX = '';
   testEnv.bufferChannelFb = '';
@@ -111,8 +117,6 @@ function resetTestEnv() {
   testEnv.telegramBotToken = '';
   testEnv.telegramChatId = '';
   testEnv.redditSubreddit = '';
-  testEnv.uploadPostApiKey = '';
-  testEnv.uploadPostUser = '';
   testEnv.redditClientId = '';
   testEnv.redditClientSecret = '';
   testEnv.redditRefreshToken = '';
@@ -135,6 +139,7 @@ afterAll(async () => {
 beforeEach(async () => {
   resetTestEnv();
   await Promise.all([
+    AiUsage.deleteMany(),
     SocialPost.deleteMany(),
     Issue.deleteMany(),
     Authority.deleteMany(),
@@ -453,7 +458,7 @@ describe('regenerate and rejection takedown', () => {
       issue._id,
       'REJECTED',
       { userId: admin._id, role: 'ADMIN' },
-      'Spam test',
+      'Spam confirmed after review',
     );
     expect(rejected.status).toBe('REJECTED');
     expect(rejected.fundPaise).toBe(0);
@@ -509,9 +514,12 @@ describe('trending, click tracking, and OG share page', () => {
     const { posts, done } = await generateBundle({ issueId: issue._id, tier: 1 });
     await done;
 
+    const privateDrafts = await request(app).get(`/api/issues/${issue._id}/social`);
+    expect(privateDrafts.body.data.posts).toHaveLength(0);
+    await SocialPost.updateOne({ _id: posts[0]._id }, { $set: { status: 'POSTED' } });
     const listRes = await request(app).get(`/api/issues/${issue._id}/social`);
     expect(listRes.status).toBe(200);
-    expect(listRes.body.data.posts).toHaveLength(6);
+    expect(listRes.body.data.posts).toHaveLength(1);
 
     const postId = posts[0]._id;
     const clickRes = await request(app).post(`/api/social/${postId}/click`);
@@ -610,5 +618,124 @@ describe('admin social endpoints and RBAC', () => {
       .send({ socialPublishMode: 'AUTO' });
     expect(setRes.status).toBe(200);
     expect(setRes.body.data.socialPublishMode).toBe('AUTO');
+  });
+});
+
+describe('Buffer delivery confirmation', () => {
+  it('queues on the correct channel and only exposes a post after confirmation', async () => {
+    Object.assign(testEnv, { bufferChannelIg: 'test-channel', bufferApiKey: 'test-key', bufferImageAssetId: 'approved-image' });
+    const issue = await makeIssue(await makeUser(), { tier: 1 });
+    const { posts } = await generateBundle({ issueId: issue._id, tier: 1, reviewOnly: true });
+    const ig = posts.find(p => p.platform === 'INSTAGRAM');
+    const http = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: { createPost: { post: { id: 'post-id', status: 'scheduled' } } } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: { post: { id: 'post-id', status: 'sent', externalLink: 'https://example.org/live' } } }) });
+    expect((await publishPost(ig._id)).status).toBe('SUBMITTED');
+    expect(http.mock.calls[0][0]).toBe('https://api.buffer.com');
+    const payload = JSON.parse(http.mock.calls[0][1].body);
+    expect(payload.variables.input).toMatchObject({
+      channelId: 'test-channel', schedulingType: 'automatic', mode: 'shareNow',
+      assets: [{ image: { id: 'approved-image' } }],
+      metadata: { instagram: { type: 'post', shouldShareToFeed: true } },
+    });
+    expect((await request(app).get('/api/issues/' + issue._id + '/social')).body.data.posts).toHaveLength(0);
+    await SocialPost.updateOne({ _id: ig._id }, { $set: { checkAfter: new Date(0) } });
+    await Promise.all([reconcileSubmissions(), reconcileSubmissions()]);
+    expect(http).toHaveBeenCalledTimes(2);
+    expect((await SocialPost.findById(ig._id)).status).toBe('POSTED');
+    expect((await request(app).get('/api/issues/' + issue._id + '/social')).body.data.posts[0].externalUrl).toBe('https://example.org/live');
+  });
+});
+
+describe('AI assistance is optional and advisory', () => {
+  const reply = output => ({
+    ok: true, json: async () => ({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(output) }] } }] }),
+  });
+  const description = 'A pothole near the school has blocked traffic since yesterday.';
+  const assist = (user, fields = {}) => request(app).post('/api/issues/assist')
+    .set('Authorization', 'Bearer ' + tokenFor(user)).send({ description, ...fields });
+
+  it('uses local bilingual hints offline and never sends contact details or private addresses', async () => {
+    const user = await makeUser();
+    const http = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+    expect((await request(app).post('/api/issues/assist').send({ description })).status).toBe(401);
+    const hi = await assist(user, { description: 'विद्यालय के पास सड़क पर बड़ा गड्ढा है, पैदल चलना मुश्किल है।', language: 'hi' });
+    expect(hi.body.data).toMatchObject({ source: 'LOCAL', category: 'BROKEN_ROADS', importance: 'SMALL' });
+    testEnv.geminiApiKey = 'configured';
+    expect((await assist(user, { description: description + ' House no. 45' })).body.data.source).toBe('LOCAL');
+    expect((await assist(user, { description: description + ' Call 9876543210' })).status).toBe(400);
+    expect(http).not.toHaveBeenCalled();
+    expect((await assist(user)).body.data.source).toBe('LOCAL');
+    expect(http).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses structured suggestions, rejects invented quantities and caps concurrent requests across users', async () => {
+    const users = await Promise.all([makeUser(), makeUser()]);
+    testEnv.geminiApiKey = 'configured';
+    testEnv.aiDailyLimit = 2;
+    const valid = { title: 'Pothole blocks school traffic', description, category: 'BROKEN_ROADS', importance: 'SMALL', missing: [] };
+    const http = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(reply({ ...valid, title: 'Road closed for 45 days' })).mockResolvedValue(reply(valid));
+    expect((await assist(users[0])).body.data.source).toBe('LOCAL');
+    const results = await Promise.all(users.map(user => assist(user)));
+    expect(results.map(row => row.body.data.source).sort()).toEqual(['GEMINI', 'LOCAL']);
+    expect(http).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(http.mock.calls[0][1].body).generationConfig.responseMimeType).toBe('application/json');
+    expect(await Issue.countDocuments()).toBe(0);
+  });
+
+  it('keeps moderator briefs read-only, with no private fields, contacts, coordinates or URLs in the request', async () => {
+    const admin = await makeUser({ role: 'ADMIN' });
+    const resident = await makeUser();
+    const issue = await makeIssue(resident, { status: 'ACTIVE' });
+    const url = '/api/admin/issues/' + issue._id + '/brief';
+    const brief = (user, language = 'en') => request(app).post(url).set('Authorization', 'Bearer ' + tokenFor(user)).send({ language });
+    testEnv.geminiApiKey = 'configured';
+    const http = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(reply({
+      summary: 'A resident reports a streetlight outage near a bus stop.',
+      questions: ['Which side of the road is affected?'],
+    })).mockResolvedValue(reply({ summary: 'Call 9876543210 for assistance.', questions: ['Which direction?'] }));
+    expect((await brief(resident)).status).toBe(403);
+    const res = await brief(admin);
+    expect(res.body.data).toMatchObject({ source: 'GEMINI', checks: { policy: 'REVIEW_REQUIRED', flags: 0 } });
+    const sent = http.mock.calls[0][1].body;
+    expect(sent).not.toMatch(/coordinates|address|pincode|photos|reporterId|560001|MG Road, near Bus Stop|cloudinary/);
+    expect(sent).not.toContain(resident.email);
+    expect((await brief(admin)).body.data.source).toBe('LOCAL');
+    expect((await Issue.findById(issue._id)).status).toBe('ACTIVE');
+    expect(await SocialPost.countDocuments()).toBe(0);
+  });
+});
+
+describe('Publisher acknowledgement and withdrawal', () => {
+  it('never retries a Telegram send when the acknowledgement times out', async () => {
+    const issue = await makeIssue(await makeUser(), { explosionTriggered: true, thresholdTarget: 3, supporterCount: 3, tier: 1 });
+    const { posts } = await generateBundle({ issueId: issue._id, tier: 1 });
+    const tg = posts.find(p => p.platform === 'TELEGRAM');
+    testEnv.telegramBotToken = 'mock-token';
+    testEnv.telegramChatId = '@testchannel';
+    const http = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new DOMException('Timed out', 'AbortError'));
+    expect((await publishPost(tg._id)).status).toBe('UNCERTAIN');
+    expect((await publishPost(tg._id)).status).toBe('UNCERTAIN');
+    expect(http).toHaveBeenCalledTimes(1);
+  });
+
+  it('posts a bilingual text submission with native Reddit and deletes by full identifier', async () => {
+    const user = await makeUser();
+    const issue = await makeIssue(user, { explosionTriggered: true, thresholdTarget: 3, supporterCount: 3, tier: 1 });
+    const { posts } = await generateBundle({ issueId: issue._id, tier: 1 });
+    const row = posts.find(p => p.platform === 'REDDIT');
+    Object.assign(testEnv, { redditSubreddit: 'test', redditClientId: 'id', redditClientSecret: 'mock',
+      redditRefreshToken: 'mock', redditUserAgent: 'test:mock:1.0' });
+    const response = data => ({ ok: true, json: async () => data });
+    const http = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(response({ access_token: 'mock' }))
+      .mockResolvedValueOnce(response({ json: { data: { id: '123' } } }))
+      .mockResolvedValueOnce(response({ access_token: 'mock' }))
+      .mockResolvedValueOnce(response({}));
+    expect((await publishPost(row._id)).status).toBe('POSTED');
+    expect(http.mock.calls[1][1].body.get('text')).toContain(row.captionHi);
+    const withdrawn = await takedownPost(row._id, 'Report corrected', user._id);
+    expect(withdrawn.removalState).toBe('CONFIRMED');
+    expect(http.mock.calls[3][1].body.get('id')).toBe('t3_123');
   });
 });

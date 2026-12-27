@@ -1,8 +1,10 @@
-// Scan git-tracked files for obvious secrets. Allowlist example placeholders.
+// Scan tracked files and new non-ignored sources for obvious secrets. Allowlist example placeholders.
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
-const files = execSync('git ls-files', { encoding: 'utf8' }).split('\n').filter(Boolean);
+process.chdir(fileURLToPath(new URL('../../', import.meta.url)));
+const files = execSync('git ls-files -z --cached --others --exclude-standard', { encoding: 'utf8' }).split('\0').filter(Boolean);
 const patterns = [
   /mongodb\+srv:\/\/[^$\s]*:[^$\s]+@/i,           // mongo URI with inline creds
   /-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----/,
@@ -26,9 +28,9 @@ for (const f of files) {
   lines.forEach((line, i) => {
     if (isPlaceholder(line)) return;
     for (const p of patterns) {
-      if (p.test(line)) hits.push(`${f}:${i + 1}: ${line.trim().slice(0, 80)}`);
+      if (p.test(line)) hits.push(`${f}:${i + 1}`);
     }
   });
 }
 if (hits.length) { console.error('FAIL: possible secrets:\n' + hits.join('\n')); process.exit(1); }
-console.log(`PASS: secret scan clean across ${files.length} tracked files.`);
+console.log(`PASS: secret scan clean across ${files.length} workspace files.`);

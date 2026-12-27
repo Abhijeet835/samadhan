@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
@@ -18,77 +18,65 @@ export function AuthProvider({ children }) {
   const { t } = useTranslation();
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [accessToken, setAccessToken] = useState(localStorage.getItem('accessToken'));
-  const [refreshToken, setRefreshToken] = useState(localStorage.getItem('refreshToken'));
+  const revision = useRef(0);
 
   const navigate = useNavigate();
   const location = useLocation();
 
   useEffect(() => {
-    if (accessToken) {
-      loadUser();
-    } else {
-      setLoading(false);
-    }
     const onExpired = () => {
+      revision.current++;
       setUser(null);
-      clearTokens();
+      setLoading(false);
     };
+    const sync = () => {
+      if (localStorage.getItem('accessToken')) loadUser();
+      else onExpired();
+    };
+    const onStorage = event => {
+      if (!event.key || event.key === 'accessToken') sync();
+    };
+    sync();
+    window.addEventListener('storage', onStorage);
     window.addEventListener('samadhan:auth-expired', onExpired);
-    return () => window.removeEventListener('samadhan:auth-expired', onExpired);
+    return () => {
+      revision.current++;
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('samadhan:auth-expired', onExpired);
+    };
   }, []);
 
   async function loadUser() {
+    const current = ++revision.current;
     try {
       const response = await api.get('/auth/me');
-      setUser(normalizeUserRole(response.data.user));
-    } catch {
-      if (refreshToken) {
-        const refreshed = await tryRefreshToken();
-        if (!refreshed) {
-          setUser(null);
-          clearTokens();
-        }
-      } else {
-        setUser(null);
+      if (current === revision.current) setUser(normalizeUserRole(response.data.user));
+    } catch (err) {
+      if (current === revision.current && [401, 403].includes(err.response?.status)) {
         clearTokens();
+        setUser(null);
+        setLoading(false);
       }
     } finally {
-      setLoading(false);
-    }
-  }
-
-  async function tryRefreshToken() {
-    try {
-      const response = await api.post('/auth/refresh', null, {
-        headers: { Authorization: `Bearer ${refreshToken}` },
-      });
-      const { accessToken: newAccessToken, refreshToken: newRefreshToken } = response.data;
-      setTokens(newAccessToken, newRefreshToken);
-      const meRes = await api.get('/auth/me');
-      setUser(normalizeUserRole(meRes.data.user));
-      return true;
-    } catch {
-      return false;
+      if (current === revision.current) setLoading(false);
     }
   }
 
   function setTokens(access, refresh) {
-    setAccessToken(access);
-    setRefreshToken(refresh);
-    localStorage.setItem('accessToken', access);
+    revision.current++;
     localStorage.setItem('refreshToken', refresh);
+    localStorage.setItem('accessToken', access);
+    setLoading(false);
   }
 
   function clearTokens() {
-    setAccessToken(null);
-    setRefreshToken(null);
+    revision.current++;
     localStorage.removeItem('accessToken');
     localStorage.removeItem('refreshToken');
   }
 
   function redirectAfterAuth(authUser) {
-    if (location.state?.from) {
+    if (/^\/(?![\\/])/.test(location.state?.from ?? '')) {
       navigate(location.state.from, { replace: true });
       return;
     }
@@ -119,7 +107,6 @@ export function AuthProvider({ children }) {
       return { success: true };
     } catch (error) {
       const message = getErrorMessage(error, t);
-      toast.error(message);
       return { success: false, error: message };
     }
   }
@@ -138,7 +125,6 @@ export function AuthProvider({ children }) {
       return { success: true };
     } catch (error) {
       const message = getErrorMessage(error, t);
-      toast.error(message);
       return { success: false, error: message };
     }
   }
@@ -159,7 +145,6 @@ export function AuthProvider({ children }) {
       return { success: true, user: updated };
     } catch (error) {
       const message = getErrorMessage(error, t);
-      toast.error(message);
       return { success: false, error: message };
     }
   }
@@ -172,19 +157,18 @@ export function AuthProvider({ children }) {
       return { success: true };
     } catch (error) {
       const message = getErrorMessage(error, t);
-      toast.error(message);
       return { success: false, error: message };
     }
   }
 
   async function changePassword(currentPassword, newPassword) {
     try {
-      await api.post('/auth/change-password', { currentPassword, newPassword });
+      const { data } = await api.post('/auth/change-password', { currentPassword, newPassword });
+      setTokens(data.accessToken, data.refreshToken);
       toast.success(t('auth.toast.passwordChanged'));
       return { success: true };
     } catch (error) {
       const message = getErrorMessage(error, t);
-      toast.error(message);
       return { success: false, error: message };
     }
   }
@@ -200,7 +184,6 @@ export function AuthProvider({ children }) {
     switchMode,
     changePassword,
     refreshUser: loadUser,
-    accessToken,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

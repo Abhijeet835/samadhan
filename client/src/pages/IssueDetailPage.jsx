@@ -5,31 +5,32 @@ import toast from 'react-hot-toast';
 import { ArrowLeft, MapPin } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { CategoryBadge, ImportanceBadge, IssueTypeBadge, StatusBadge } from '@/features/global/StatusBadge';
+import { CategoryBadge, StatusBadge } from '@/features/global/StatusBadge';
 import Timeline from '@/features/global/Timeline';
 import TransitionPanel from '@/features/global/TransitionPanel';
-import FundMeter from '@/features/global/FundMeter';
 import SupportPanel from '@/features/global/SupportPanel';
 import SupportersList from '@/features/global/SupportersList';
+import { useIssueSocial } from '@/features/global/useIssueSocial';
 import OfficialCampaigns from '@/features/global/OfficialCampaigns';
-import HelpSpread from '@/features/global/HelpSpread';
-import TierBadge from '@/features/global/TierBadge';
 import ResolutionCard from '@/features/global/ResolutionCard';
-import PoolUtilizationCard from '@/features/global/PoolUtilizationCard';
-import PoolFundsGuide from '@/features/global/PoolFundsGuide';
 import { useIssueDetail } from '@/features/global/useIssueDetail';
-import { formatTxnDate, formatPaise } from '@/features/wallet/money';
-import IssueFlagDialog from '@/features/global/IssueFlagDialog';
+import { formatTxnDate } from '@/features/wallet/money';
 import { pickIssueText } from '@/features/global/localizeIssue';
 import { getStateLabel } from '@/lib/indiaLocations';
 
+import EscalationCard from '@/features/global/EscalationCard';
+import { CategoryIcon } from '@/features/global/IssueCard';
+
+const HelpSpread = lazy(() => import('@/features/global/HelpSpread'));
 const IssueLocationMap = lazy(() => import('@/features/maps/IssueLocationMap'));
 
 export default function IssueDetailPage() {
   const { issueId } = useParams();
   const { t, i18n } = useTranslation();
   const { data, loading, error, transition, reload, applySupport } = useIssueDetail(issueId);
+
+  const shareable = data?.issue?.explosionTriggered && ['ACKNOWLEDGED', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'].includes(data.issue.status);
+  const publicPosts = useIssueSocial(shareable ? issueId : null);
 
   async function handleTransition(status, note) {
     const result = await transition(status, note);
@@ -55,122 +56,67 @@ export default function IssueDetailPage() {
     return (
       <div className="min-h-screen bg-slate-50 py-16 text-center">
         <p className="text-slate-600">{error ?? t('issues.errors.notFound')}</p>
-        <Link to="/issues">
-          <Button variant="outline" className="mt-4">{t('issues.detail.backToFeed')}</Button>
-        </Link>
+        <Button asChild variant="outline" className="mt-4"><Link to="/issues">{t('issues.detail.backToFeed')}</Link></Button>
       </div>
     );
   }
 
-  const { issue: rawIssue, updates, viewer } = data;
+  const { issue: rawIssue, updates, viewer, escalation } = data;
   const issue = pickIssueText(rawIssue, i18n.language);
-  const location = issue.location ?? {};
-  const stateLabel = getStateLabel(location.state, i18n.language);
-  const fullLoc = ['India', stateLabel, location.city, location.address, location.pincode].filter(Boolean).join(' · ');
-  const showCampaigns = !!issue.explosionTriggered || issue.tier >= 1;
+  const { state, city, address, pincode } = issue.location ?? {};
+  const place = [address, city, getStateLabel(state, i18n.language), pincode].filter(Boolean).join(', ');
+  const visible = issue.status !== 'REJECTED';
 
   return (
-    <div className="min-h-screen bg-slate-50/70 py-8 pb-36 lg:pb-10">
-      <div className="mx-auto max-w-4xl px-4">
-        <Link
-          to="/issues"
-          className="mb-4 inline-flex items-center gap-1.5 text-sm font-medium text-slate-500 hover:text-slate-900"
-        >
-          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-          {t('issues.detail.backToFeed')}
-        </Link>
-
-        <div className="mb-6">
-          <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
-            <StatusBadge status={issue.status} />
-            <IssueTypeBadge issueType={issue.issueType} />
-            <ImportanceBadge importance={issue.importance} />
+    <div className="wrap max-w-[1170px] py-8 lg:py-11">
+      <Link to="/issues" className="text-link mb-6"><ArrowLeft />{t('issues.detail.backToFeed')}</Link>
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_350px] lg:gap-x-8">
+        <article className="quiet-panel min-w-0 space-y-5 sm:p-8">
+          <div className="flex flex-wrap items-center gap-3">
+            <CategoryIcon category={issue.category} />
             <CategoryBadge category={issue.category} />
-            <TierBadge explosionTriggered={issue.explosionTriggered} issueType={issue.issueType} />
+            <StatusBadge status={issue.status} />
           </div>
-          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">{issue.title}</h1>
-          <p className="mt-2 text-sm text-slate-500">
-            {t('issues.detail.reportedBy', { name: issue.reporterId?.name ?? '—' })}
-            {' · '}
-            {formatTxnDate(issue.createdAt, i18n.language)}
+          <h1 className="section-title text-balance">{issue.title}</h1>
+          <p className="text-sm text-muted-foreground">
+            {t('issues.detail.reportedBy', { name: issue.reporterId?.name || '—' })} · {formatTxnDate(issue.createdAt, i18n.language)}
           </p>
-        </div>
-
-        {issue.photos?.length > 0 && (
-          <div className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
-            {issue.photos.map((url) => (
-              <img key={url} src={url} alt={issue.title} className="h-44 w-full rounded-2xl object-cover" />
+          <p className="whitespace-pre-line leading-relaxed">{issue.description}</p>
+          {issue.photos?.length > 0 && <div className="flex flex-wrap gap-3">
+            {issue.photos.map(url => (
+              <a href={url} key={url} target="_blank" rel="noopener noreferrer" className="min-w-36 flex-1">
+                <img src={url} alt={issue.title} className="max-h-72 w-full rounded-xl object-cover" />
+              </a>
             ))}
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-          <div className="space-y-6 md:col-span-2">
-            <Card>
-              <CardContent className="pt-6">
-                <p className="whitespace-pre-line leading-relaxed text-slate-700">{issue.description}</p>
-                {fullLoc && (
-                  <p className="mt-4 flex items-start gap-1.5 text-sm font-medium text-slate-600">
-                    <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-                    {fullLoc}
-                  </p>
-                )}
-                <div className="mt-4">
-                  <Suspense fallback={<div className="h-[220px] animate-pulse rounded-xl bg-slate-100" />}>
-                    <IssueLocationMap issue={issue} />
-                  </Suspense>
-                </div>
-              </CardContent>
-            </Card>
-
-            <ResolutionCard issue={issue} viewer={viewer} onReload={reload} />
-
-            <PoolFundsGuide issue={issue} />
-
-            <PoolUtilizationCard issue={issue} viewer={viewer} onReload={reload} />
-
-            {showCampaigns && <OfficialCampaigns issueId={issue._id} tier={Math.max(1, issue.tier || 1)} />}
-            {showCampaigns && <HelpSpread issue={issue} />}
-
-            <Card>
-              <CardHeader>
-                <CardTitle>{t('issues.detail.timelineTitle')}</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <Timeline updates={updates} />
-              </CardContent>
-            </Card>
-
-            {(viewer.isAdmin || viewer.isReporter) && (
-              <TransitionPanel issue={issue} viewer={viewer} onTransition={handleTransition} />
-            )}
-          </div>
-
-          <div className="space-y-6">
-            <Card>
-              <CardContent className="pt-6">
-                <FundMeter issue={issue} />
-                {issue.platformCreditPaise > 0 && (
-                  <p className="mt-2 text-xs font-medium text-teal-700">
-                    {t('issues.detail.includesCredit', { amount: formatPaise(issue.platformCreditPaise, i18n.language) })}
-                  </p>
-                )}
-                {viewer.myContributionPaise > 0 && (
-                  <p className="mt-2 text-xs font-semibold text-primary">
-                    {t('support.myContribution', { amount: formatPaise(viewer.myContributionPaise, i18n.language) })}
-                  </p>
-                )}
-                <div className="mt-4">
-                  <SupportPanel issue={issue} viewer={viewer} onSupported={applySupport} onReload={reload} />
-                </div>
-                {viewer.isAuthenticated && !viewer.isReporter && (
-                  <div className="mt-3"><IssueFlagDialog issueId={issue._id} /></div>
-                )}
-              </CardContent>
-            </Card>
-
-            <SupportersList issueId={issue._id} reloadKey={issue.supporterCount} />
-          </div>
+          </div>}
+          {place && <p className="flex items-start gap-2 border-t pt-5 text-sm font-semibold">
+            <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-primary" />{place}
+          </p>}
+        </article>
+        <div className="min-w-0 space-y-5 lg:col-start-2 lg:row-span-2">
+          <SupportPanel key={issue._id} issue={issue} viewer={viewer} onSupported={applySupport} onReload={reload} />
+          {visible && <EscalationCard escalation={escalation} language={i18n.language} />}
+          <details className="quiet-panel">
+            <summary className="cursor-pointer font-semibold text-primary">{t('support.supportersTitle')} ({issue.supporterCount})</summary>
+            <SupportersList key={issue._id + '-' + issue.supporterCount} issueId={issue._id} />
+          </details>
+        </div>
+        <div className="min-w-0 space-y-5">
+          {visible && <ResolutionCard issue={issue} viewer={viewer} onReload={reload} />}
+          <section className="quiet-panel">
+            <h2 className="mb-5 font-display text-2xl font-semibold">{t('issues.detail.timelineTitle')}</h2>
+            <Timeline updates={updates} />
+          </section>
+          {(viewer.isAdmin || viewer.isReporter) && <TransitionPanel issue={issue} viewer={viewer} onTransition={handleTransition} />}
+          <Suspense fallback={<div className="h-[220px] animate-pulse rounded-xl bg-muted" />}>
+            <IssueLocationMap issue={issue} />
+          </Suspense>
+          {visible && shareable && (
+            <>
+              <OfficialCampaigns data={publicPosts} />
+              <Suspense fallback={null}><HelpSpread issue={rawIssue} posts={publicPosts?.posts} /></Suspense>
+            </>
+          )}
         </div>
       </div>
     </div>

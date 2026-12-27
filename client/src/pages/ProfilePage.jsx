@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import { Eye, EyeOff } from 'lucide-react';
 
+import EmailPreferences from '@/features/account/EmailPreferences';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -114,14 +115,14 @@ export default function ProfilePage() {
     <div className="min-h-screen bg-slate-50/70 py-8">
       <div className="mx-auto max-w-4xl px-4">
         <div className="mb-6">
-          <h1 className="text-3xl font-extrabold tracking-tight text-slate-900">{t('profile.title')}</h1>
+          <h1 className="section-title">{t('profile.title')}</h1>
           <p className="mt-1.5 text-slate-600">{t('profile.subtitle')}</p>
         </div>
 
         <Card className="mb-6">
           <CardContent className="pt-6">
             <div className="flex items-center gap-4">
-              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-600 to-teal-600 text-2xl font-bold text-white">
+              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-primary text-2xl font-bold text-white">
                 {user.name.charAt(0).toUpperCase()}
               </div>
               <div className="min-w-0 flex-1">
@@ -135,6 +136,8 @@ export default function ProfilePage() {
             </div>
           </CardContent>
         </Card>
+
+        <EmailPreferences />
 
         <div className="tab-bar mb-6 max-w-sm" role="tablist">
           {['profile', 'password'].map((tabKey) => (
@@ -210,15 +213,15 @@ export default function ProfilePage() {
               <form onSubmit={handlePasswordSubmit} className="space-y-4">
                 <div>
                   <label htmlFor="currentPassword" className="mb-1 block text-sm font-medium text-slate-700">{t('profile.password.current')}</label>
-                  <input id="currentPassword" name="currentPassword" type={showPwd ? 'text' : 'password'} required value={passwordData.currentPassword} onChange={handlePasswordChange} className="field-input" />
+                  <input autoComplete="current-password" id="currentPassword" name="currentPassword" type={showPwd ? 'text' : 'password'} required value={passwordData.currentPassword} onChange={handlePasswordChange} className="field-input" />
                 </div>
                 <div>
                   <label htmlFor="newPassword" className="mb-1 block text-sm font-medium text-slate-700">{t('profile.password.new')}</label>
-                  <input id="newPassword" name="newPassword" type={showPwd ? 'text' : 'password'} required minLength={8} value={passwordData.newPassword} onChange={handlePasswordChange} className="field-input" />
+                  <input autoComplete="new-password" id="newPassword" name="newPassword" type={showPwd ? 'text' : 'password'} required minLength={8} value={passwordData.newPassword} onChange={handlePasswordChange} className="field-input" />
                 </div>
                 <div>
                   <label htmlFor="confirmPassword" className="mb-1 block text-sm font-medium text-slate-700">{t('profile.password.confirm')}</label>
-                  <input id="confirmPassword" name="confirmPassword" type={showPwd ? 'text' : 'password'} required minLength={8} value={passwordData.confirmPassword} onChange={handlePasswordChange} className="field-input" />
+                  <input autoComplete="new-password" id="confirmPassword" name="confirmPassword" type={showPwd ? 'text' : 'password'} required minLength={8} value={passwordData.confirmPassword} onChange={handlePasswordChange} className="field-input" />
                 </div>
                 <Button type="submit" disabled={loading}>{loading ? t('common.loading') : t('profile.password.change')}</Button>
               </form>

@@ -1,35 +1,34 @@
 import { Toaster } from 'react-hot-toast';
 import { lazy, Suspense } from 'react';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 
 import SiteLayout from '@/components/layout/SiteLayout';
 import LandingPage from '@/pages/LandingPage';
-import LoginPage from '@/pages/LoginPage';
-import RegisterPage from '@/pages/RegisterPage';
-import ProfilePage from '@/pages/ProfilePage';
-import WalletPage from '@/pages/WalletPage';
-import IssuesPage from '@/pages/IssuesPage';
-import IssueDetailPage from '@/pages/IssueDetailPage';
-import ReportPage from '@/pages/ReportPage';
-import MyActivityPage from '@/pages/MyActivityPage';
-import AdminDispatchPage from '@/pages/AdminDispatchPage';
-import TrendingPage from '@/pages/TrendingPage';
-import StateExplorerPage from '@/pages/StateExplorerPage';
-import AdminSocialPage from '@/pages/AdminSocialPage';
-import AdminHelpersPage from '@/pages/AdminHelpersPage';
 import LocalLayout from '@/features/local/LocalLayout';
-import LocalHomePage from '@/pages/LocalHomePage';
-import HelperSearchPage from '@/pages/HelperSearchPage';
-import HelperProfilePage from '@/pages/HelperProfilePage';
-import HelperRegisterPage from '@/pages/HelperRegisterPage';
-import HelperDashboardPage from '@/pages/HelperDashboardPage';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import RouteFocus from '@/components/RouteFocus';
-import NotFoundPage from '@/pages/NotFoundPage';
 import { AuthProvider } from '@/context/AuthContext';
 import { NotificationsProvider } from '@/features/notifications/useNotifications';
 
+const LoginPage = lazy(() => import('@/pages/LoginPage'));
+const RegisterPage = lazy(() => import('@/pages/RegisterPage'));
+const ProfilePage = lazy(() => import('@/pages/ProfilePage'));
+const IssuesPage = lazy(() => import('@/pages/IssuesPage'));
+const IssueDetailPage = lazy(() => import('@/pages/IssueDetailPage'));
+const ReportPage = lazy(() => import('@/pages/ReportPage'));
+const MyActivityPage = lazy(() => import('@/pages/MyActivityPage'));
+const AdminDispatchPage = lazy(() => import('@/pages/AdminDispatchPage'));
+const TrendingPage = lazy(() => import('@/pages/TrendingPage'));
+const StateExplorerPage = lazy(() => import('@/pages/StateExplorerPage'));
+const AdminSocialPage = lazy(() => import('@/pages/AdminSocialPage'));
+const AdminHelpersPage = lazy(() => import('@/pages/AdminHelpersPage'));
+const LocalHomePage = lazy(() => import('@/pages/LocalHomePage'));
+const HelperSearchPage = lazy(() => import('@/pages/HelperSearchPage'));
+const HelperProfilePage = lazy(() => import('@/pages/HelperProfilePage'));
+const HelperRegisterPage = lazy(() => import('@/pages/HelperRegisterPage'));
+const HelperDashboardPage = lazy(() => import('@/pages/HelperDashboardPage'));
+const NotFoundPage = lazy(() => import('@/pages/NotFoundPage'));
 const GlobalMapPage = lazy(() => import('@/pages/GlobalMapPage'));
 const NotificationsPage = lazy(() => import('@/pages/NotificationsPage'));
 const AdminLayout = lazy(() => import('@/features/admin/AdminLayout'));
@@ -44,7 +43,7 @@ const MapFallback = () => <div className="mx-auto max-w-6xl px-4 py-8"><div clas
 export default function App() {
   return (
     <ErrorBoundary>
-    <BrowserRouter>
+    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <AuthProvider>
         <NotificationsProvider>
           <RouteFocus />
@@ -109,14 +108,7 @@ export default function App() {
                 </ProtectedRoute>
               }
             />
-            <Route
-              path="/wallet"
-              element={
-                <ProtectedRoute>
-                  <WalletPage />
-                </ProtectedRoute>
-              }
-            />
+            <Route path="/wallet" element={<Navigate to="/my-activity" replace />} />
             <Route
               path="/my-activity"
               element={

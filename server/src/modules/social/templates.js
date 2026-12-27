@@ -10,7 +10,7 @@ const CATEGORY_LABELS = {
   WATER_ELECTRICITY: { en: 'water & electricity issue', hi: 'पानी और बिजली समस्या' },
   STRAY_ANIMALS: { en: 'stray animal welfare issue', hi: 'आवारा पशु समस्या' },
   EDUCATION_INFRA: { en: 'education & infrastructure issue', hi: 'शिक्षा और बुनियादी ढांचा मुद्दा' },
-  PUBLIC_FACILITIES: { en: 'public facility demand (IIT/AIIMS/civic)', hi: 'सार्वजनिक सुविधा मांग (IIT/AIIMS/नागरिक)' },
+  PUBLIC_FACILITIES: { en: 'public facilities issue', hi: 'सार्वजनिक सुविधा की समस्या' },
   ROAD: { en: 'broken road issue', hi: 'टूटी सड़क समस्या' },
   GARBAGE: { en: 'garbage management issue', hi: 'कचरा प्रबंधन समस्या' },
   WATER: { en: 'water & electricity issue', hi: 'पानी और बिजली समस्या' },
@@ -28,7 +28,6 @@ function getCategoryLabel(category, lang) {
 function getLocationLabel(issue, lang) {
   const parts = [issue.location?.city, issue.location?.state].filter(Boolean);
   if (parts.length > 0) return parts.join(', ');
-  if (issue.location?.address) return issue.location.address;
   return lang === 'hi' ? 'आपका क्षेत्र' : 'your area';
 }
 
@@ -56,11 +55,11 @@ export function generateX({ issue, authority, shareUrl, tier, lang }) {
 
   const text = lang === 'hi'
     ? (tier >= 2
-      ? `📢 ${location} में ${categoryLabel}: ${issue.title}.${supporterText} समुदाय स्तर पर सार्वजनिक अभियान शुरू। ${handle} कृपया कार्रवाई करें।`
-      : `🚨 ${location} में ${categoryLabel}: ${issue.title}.${supporterText} ${handle} कृपया ध्यान दें।`)
+      ? `📢 ${location} में ${categoryLabel}: ${issue.title}.${supporterText} ${handle} कृपया कार्रवाई करें।`
+      : `📍 ${location} में ${categoryLabel}: ${issue.title}.${supporterText} ${handle} कृपया ध्यान दें।`)
     : (tier >= 2
-      ? `📢 Community action in ${location} (${categoryLabel}): ${issue.title}.${supporterText} ${handle}, please act.`
-      : `🚨 ${categoryLabel} in ${location}: ${issue.title}.${supporterText} ${handle}, please take note.`);
+      ? `📢 Community report from ${location} (${categoryLabel}): ${issue.title}.${supporterText} ${handle}, please act.`
+      : `📍 ${categoryLabel} in ${location}: ${issue.title}.${supporterText} ${handle}, please take note.`);
 
   const hashtags = buildHashtags(issue.category, issue.location?.city, issue.location?.state);
   return `${truncateForX(`${text} ${hashtags.join(' ')}`, shareUrl)} ${shareUrl}`;
@@ -72,8 +71,8 @@ export function generateInstagram({ issue, authority, shareUrl, tier, lang }) {
   const handle = authority?.handles?.instagram || (lang === 'hi' ? 'संबंधित विभाग' : 'the concerned department');
   const hashtags = buildHashtags(issue.category, issue.location?.city, issue.location?.state);
   const urgency = lang === 'hi'
-    ? (tier >= 2 ? '📢 सार्वजनिक अभियान स्तर पूर्ण' : '🚨 समुदाय समर्थन सीमा पूर्ण')
-    : (tier >= 2 ? '📢 Public Explosion Campaign' : '🚨 Community Threshold Reached');
+    ? (tier >= 2 ? '📢 सामुदायिक रिपोर्ट' : '📍 समर्थन का लक्ष्य पूरा')
+    : (tier >= 2 ? '📢 Community report' : '📍 Support target reached');
 
   const caption = lang === 'hi'
     ? `${urgency} — ${categoryLabel}\n📍 ${location}\n\n${issue.title}\n\n${issue.description.slice(0, 350)}\n\n👥 ${issue.supporterCount} नागरिकों ने इस मुद्दे का समर्थन किया है। ${handle} कृपया संज्ञान लें।\n\nनोट: समाधान एक नागरिक मंच है, आधिकारिक सरकारी पोर्टल नहीं।\n\n${hashtags.join(' ')}\n\n${shareUrl}`
@@ -87,8 +86,8 @@ export function generateFacebook({ issue, authority, shareUrl, tier, lang }) {
   const location = getLocationLabel(issue, lang);
   const handle = authority?.handles?.facebook || (lang === 'hi' ? 'संबंधित विभाग' : 'the concerned department');
   const post = lang === 'hi'
-    ? `${tier >= 2 ? '📢 सार्वजनिक अभियान' : '🚨 समुदाय जागरूकता'}: ${categoryLabel} (${location})\n\n${issue.title}\n\n${issue.description}\n\n${issue.supporterCount} नागरिकों ने समर्थन किया। ${handle} कृपया ध्यान दें।\n\nनोट: समाधान आधिकारिक सरकारी पोर्टल नहीं है।\n\nविवरण: ${shareUrl}`
-    : `${tier >= 2 ? '📢 Public Awareness Action' : '🚨 Community Threshold Reached'}: ${categoryLabel} (${location})\n\n${issue.title}\n\n${issue.description}\n\n${issue.supporterCount} citizens are supporting this issue. ${handle}, please take note.\n\nNote: Samadhan is not an official government portal.\n\nDetails: ${shareUrl}`;
+    ? `${tier >= 2 ? '📢 सार्वजनिक अभियान' : '📍 समुदाय जागरूकता'}: ${categoryLabel} (${location})\n\n${issue.title}\n\n${issue.description}\n\n${issue.supporterCount} नागरिकों ने समर्थन किया। ${handle} कृपया ध्यान दें।\n\nनोट: समाधान आधिकारिक सरकारी पोर्टल नहीं है।\n\nविवरण: ${shareUrl}`
+    : `${tier >= 2 ? '📢 Community report' : '📍 Support target reached'}: ${categoryLabel} (${location})\n\n${issue.title}\n\n${issue.description}\n\n${issue.supporterCount} citizens are supporting this issue. ${handle}, please take note.\n\nNote: Samadhan is not an official government portal.\n\nDetails: ${shareUrl}`;
   return post.slice(0, 2200);
 }
 
@@ -110,8 +109,8 @@ export function generateWhatsApp({ issue, authority, shareUrl, tier, lang }) {
   const location = getLocationLabel(issue, lang);
   const handle = authority?.handles?.whatsapp || (lang === 'hi' ? 'संबंधित विभाग' : 'the concerned department');
   const msg = lang === 'hi'
-    ? `${tier >= 2 ? '📢 *सार्वजनिक अभियान*' : '🚨 *नागरिक मुद्दा*'}: ${categoryLabel} — ${location}\n\n${issue.title}\n\n${issue.description.slice(0, 400)}\n\n👥 ${issue.supporterCount} नागरिक साथ। ${handle} कृपया ध्यान दें।\n\n_समाधान आधिकारिक सरकारी पोर्टल नहीं है।_\n\n${shareUrl}`
-    : `${tier >= 2 ? '📢 *Public Action*' : '🚨 *Civic Issue*'}: ${categoryLabel} — ${location}\n\n${issue.title}\n\n${issue.description.slice(0, 400)}\n\n👥 ${issue.supporterCount} citizens supporting. ${handle}, please take note.\n\n_Samadhan is not an official government portal._\n\n${shareUrl}`;
+    ? `${tier >= 2 ? '📢 *सार्वजनिक अभियान*' : '📍 *नागरिक मुद्दा*'}: ${categoryLabel} — ${location}\n\n${issue.title}\n\n${issue.description.slice(0, 400)}\n\n👥 ${issue.supporterCount} नागरिक साथ। ${handle} कृपया ध्यान दें।\n\n_समाधान आधिकारिक सरकारी पोर्टल नहीं है।_\n\n${shareUrl}`
+    : `${tier >= 2 ? '📢 *Public Action*' : '📍 *Civic Issue*'}: ${categoryLabel} — ${location}\n\n${issue.title}\n\n${issue.description.slice(0, 400)}\n\n👥 ${issue.supporterCount} citizens supporting. ${handle}, please take note.\n\n_Samadhan is not an official government portal._\n\n${shareUrl}`;
   return msg.slice(0, 2000);
 }
 
@@ -121,7 +120,7 @@ export function generateTelegram({ issue, authority, shareUrl, tier, lang }) {
   const handle = authority?.handles?.telegram || (lang === 'hi' ? 'संबंधित विभाग' : 'the concerned department');
   const hashtags = buildHashtags(issue.category, issue.location?.city, issue.location?.state);
   const msg = lang === 'hi'
-    ? `🚨 <b>${categoryLabel}</b> - ${location}\n\n<b>${issue.title}</b>\n\n${issue.description.slice(0, 500)}\n\n👥 ${issue.supporterCount} नागरिकों ने साथ दिया\n\n${handle} कृपया ध्यान दें।\n\n<i>समाधान आधिकारिक सरकारी पोर्टल नहीं है।</i>\n\n${hashtags.join(' ')}\n\n${shareUrl}`
-    : `🚨 <b>${categoryLabel}</b> - ${location}\n\n<b>${issue.title}</b>\n\n${issue.description.slice(0, 500)}\n\n👥 ${issue.supporterCount} citizens supporting\n\n${handle}, please take note.\n\n<i>Samadhan is not an official government portal.</i>\n\n${hashtags.join(' ')}\n\n${shareUrl}`;
+    ? `📍 ${categoryLabel} - ${location}\n\n${issue.title}\n\n${issue.description.slice(0, 500)}\n\n👥 ${issue.supporterCount} नागरिकों ने साथ दिया\n\n${handle} कृपया ध्यान दें।\n\nसमाधान आधिकारिक सरकारी पोर्टल नहीं है।\n\n${hashtags.join(' ')}\n\n${shareUrl}`
+    : `📍 ${categoryLabel} - ${location}\n\n${issue.title}\n\n${issue.description.slice(0, 500)}\n\n👥 ${issue.supporterCount} citizens supporting\n\n${handle}, please take note.\n\nSamadhan is not an official government portal.\n\n${hashtags.join(' ')}\n\n${shareUrl}`;
   return msg.slice(0, 1000);
 }

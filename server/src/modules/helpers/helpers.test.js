@@ -6,13 +6,16 @@ import request from 'supertest';
 import app from '../../app.js';
 import User from '../users/user.model.js';
 import { ensureDefaultSettings, ensureWallet, chargeWallet } from '../wallet/wallet.service.js';
+import Settings from '../wallet/settings.model.js';
 import Wallet from '../wallet/wallet.model.js';
 import AuditLog from '../tiers/auditLog.model.js';
 import Helper from './helper.model.js';
 import Connection from './connection.model.js';
+import Booking from '../bookings/booking.model.js';
 import Review from './review.model.js';
 import HelperFlag from './helperFlag.model.js';
-import { connectRateLimiter, searchRateLimiter } from './helper.routes.js';
+import RequestBucket from '../../middleware/rateLimit.model.js';
+import { rateLimit } from '../../middleware/rateLimit.middleware.js';
 import { createTokenPayload, generateAccessToken } from '../../utils/jwt.util.js';
 
 let replSet;
@@ -35,6 +38,7 @@ const helperBody = (overrides = {}) => ({
   experienceYears: 5,
   bio: 'Experienced local plumber serving the neighbourhood with reliable and timely service.',
   priceHint: 'From ₹300',
+  basePricePaise: 30000,
   serviceLocation: { coordinates: CENTRE, address: '42 MG Road', city: 'Bengaluru', state: 'Karnataka', pincode: '560001' },
   radiusKm: 10,
   ...overrides,
@@ -72,9 +76,20 @@ afterAll(async () => {
   await replSet?.stop();
 });
 
-beforeEach(() => {
-  connectRateLimiter.reset();
-  searchRateLimiter.reset();
+beforeEach(async () => { await RequestBucket.deleteMany({}); });
+
+it('shares an atomic request budget across workers and renews it before TTL cleanup', async () => {
+  const workers = [1, 2].map(() => rateLimit({ max: 4, scope: 'test' }));
+  const check = n => workers[n % 2]({ ip: '192.0.2.1' }, {
+    set() {}, status(code) { return { json: () => code }; },
+  }, () => 200);
+  const statuses = await Promise.all(Array.from({ length: 10 }, (_, n) => check(n)));
+  expect(statuses.filter(code => code === 200)).toHaveLength(4);
+  expect(statuses.filter(code => code === 429)).toHaveLength(6);
+  const stored = await RequestBucket.findOne().lean();
+  expect(stored._id).not.toContain('192.0.2.1');
+  await RequestBucket.updateOne({}, { $set: { expiresAt: new Date(0) } });
+  expect(await check(0)).toBe(200);
 });
 
 describe('Helper onboarding', () => {
@@ -146,6 +161,23 @@ describe('Helper onboarding', () => {
 });
 
 describe('$geoNear search', () => {
+  it('combines service aliases with Hindi area names and removes disabled categories', async () => {
+    const { helper } = await makeHelper({ categories: ['CARPENTER', 'PAINTER'] });
+    const result = await request(app).get('/api/helpers/search').query({ q: 'बेंगलुरु में बढ़ई' });
+    expect(result.body.data.items.map(row => row._id)).toContain(String(helper._id));
+    const key = { key: 'disabledHelperCategories' };
+    try {
+      await Settings.updateOne(key, { value: ['PAINTER'] });
+      const filtered = await search('q=carpenter');
+      expect(filtered.body.data.items.find(row => row._id === String(helper._id)).categories).toEqual(['CARPENTER']);
+      expect((await search('q=painter')).body.data.items).toHaveLength(0);
+      const profile = await request(app).get('/api/helpers/' + helper._id);
+      expect(profile.body.data.helper.categories).toEqual(['CARPENTER']);
+    } finally {
+      await Settings.updateOne(key, { value: [] });
+    }
+  });
+
   it('returns VERIFIED non-hidden within radius, nearest first; exclusions; no phone ever', async () => {
     await makeHelper({ displayName: 'Search Near', serviceLocation: { type: 'Point', coordinates: [77.595, 12.972], city: 'Bengaluru' } });
     await makeHelper({ displayName: 'Search Far', serviceLocation: { type: 'Point', coordinates: [77.61, 12.985], city: 'Bengaluru' } });
@@ -234,7 +266,7 @@ describe('Connect-before-contact', () => {
     const res = await request(app).post(`/api/helpers/${helper._id}/connect`).set('Authorization', `Bearer ${tokenFor(seeker)}`);
     expect(res.body.data.whatsappUrl).toBeNull();
     expect(res.body.data.isSample).toBe(true);
-    expect(res.body.data.phone).toBeTruthy();
+    expect(res.body.data.phone).toBeNull();
   });
 
   it('blocks self-connect, PENDING and hidden helpers', async () => {
@@ -290,17 +322,30 @@ describe('Connect-before-contact', () => {
   });
 });
 
+async function completedBooking(seeker, helper) {
+  await Booking.create({
+    helperId: helper._id, providerUserId: helper.userId, consumerId: seeker._id, category: helper.categories[0],
+    serviceTitle: 'Test service', scheduledDate: '2024-01-01', timeSlot: '09:00 AM - 11:00 AM',
+    serviceAddress: { address: 'Test address' }, amountPaise: helper.basePricePaise,
+    commissionPaise: 0, providerPayoutPaise: 0, commissionRatePercent: 0,
+    idempotencyKey: crypto.randomUUID(), status: 'COMPLETED',
+  });
+}
+
 describe('Verified reviews', () => {
-  it('403 without connect; create updates avg/count; edit recomputes without drift; self blocked', async () => {
+  it('403 before completion; create updates avg/count; edit recomputes without drift; self blocked', async () => {
     const { user, helper } = await makeHelper();
     const seeker = await makeUser();
     const token = tokenFor(seeker);
 
     const early = await request(app).post(`/api/helpers/${helper._id}/review`).set('Authorization', `Bearer ${token}`).send({ rating: 5 });
     expect(early.status).toBe(403);
-    expect(early.body.error.code).toBe('CONNECTION_REQUIRED');
+    expect(early.body.error.code).toBe('COMPLETED_BOOKING_REQUIRED');
 
     await request(app).post(`/api/helpers/${helper._id}/connect`).set('Authorization', `Bearer ${token}`);
+    const afterConnect = await request(app).post(`/api/helpers/${helper._id}/review`).set('Authorization', `Bearer ${token}`).send({ rating: 5 });
+    expect(afterConnect.status).toBe(403);
+    await completedBooking(seeker, helper);
     const created = await request(app).post(`/api/helpers/${helper._id}/review`).set('Authorization', `Bearer ${token}`).send({ rating: 4, comment: 'Good work' });
     expect(created.status).toBe(201);
     expect(created.body.data.ratingAvg).toBe(4);
@@ -314,6 +359,7 @@ describe('Verified reviews', () => {
 
     const second = await makeUser();
     await request(app).post(`/api/helpers/${helper._id}/connect`).set('Authorization', `Bearer ${tokenFor(second)}`);
+    await completedBooking(second, helper);
     await request(app).post(`/api/helpers/${helper._id}/review`).set('Authorization', `Bearer ${tokenFor(second)}`).send({ rating: 5 });
     const refreshed = await Helper.findById(helper._id);
     expect(refreshed.ratingAvg).toBe(3.5); // (2+5)/2
@@ -420,7 +466,7 @@ describe('Role compatibility (override #1)', () => {
       .set('Authorization', `Bearer ${tokenFor(helperUser)}`)
       .send({ idempotencyKey: `support:helper-role-${Date.now()}` });
     expect(support.status).toBe(201);
-    expect((await Wallet.findOne({ userId: helperUser._id })).balancePaise).toBe(14400);
+    expect((await Wallet.findOne({ userId: helperUser._id })).balancePaise).toBe(15000);
   });
 
   it('mine/connected lists deduped helpers with review state, never phone', async () => {
@@ -461,6 +507,7 @@ describe('Phase 7.1 hardening', () => {
     for (let n = 0; n < 2; n += 1) {
       const seeker = await makeUser();
       await request(app).post(`/api/helpers/${helper._id}/connect`).set('Authorization', `Bearer ${tokenFor(seeker)}`);
+      await completedBooking(seeker, helper);
       await request(app).post(`/api/helpers/${helper._id}/review`).set('Authorization', `Bearer ${tokenFor(seeker)}`).send({ rating: 4 + n, comment: `Review number ${n}` });
     }
     const page2 = await request(app).get(`/api/helpers/${helper._id}?page=2&limit=1`);
@@ -481,6 +528,7 @@ describe('Phase 7.1 hardening', () => {
     const seeker = await makeUser();
     const token = tokenFor(seeker);
     await request(app).post(`/api/helpers/${helper._id}/connect`).set('Authorization', `Bearer ${token}`);
+    await completedBooking(seeker, helper);
     const reviews = await Promise.all([
       request(app).post(`/api/helpers/${helper._id}/review`).set('Authorization', `Bearer ${token}`).send({ rating: 5 }),
       request(app).post(`/api/helpers/${helper._id}/review`).set('Authorization', `Bearer ${token}`).send({ rating: 3 }),

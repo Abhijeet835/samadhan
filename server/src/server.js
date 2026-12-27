@@ -1,4 +1,4 @@
-import { env, validateProductionEnv } from './config/env.js';
+import { env, isProduction, validateProductionEnv } from './config/env.js';
 import app from './app.js';
 import { connectDB, disconnectDB } from './config/db.js';
 import { ensureDefaultSettings } from './modules/wallet/wallet.service.js';
@@ -10,39 +10,47 @@ if (envProblems.length) {
   process.exit(1);
 }
 
+// Never accept writes before the unique indexes and settings are ready.
+const connection = await connectDB();
+if (isProduction && !connection) {
+  console.error('[boot] Database unavailable. Restart the worker when the database is ready.');
+  process.exit(1);
+}
+if (connection) {
+  try {
+    const topology = await connection.connection.db.admin().command({ hello: 1 });
+    if (!topology.setName && topology.msg !== 'isdbgrid') {
+      throw new Error('Transactions require a replica set or sharded cluster.');
+    }
+    await Promise.all(Object.values(connection.models).map(model => model.init()));
+    await ensureDefaultSettings();
+  } catch (error) {
+    console.error('[boot] Could not initialize the replica set, indexes or settings.', error.codeName || error.name);
+    await disconnectDB();
+    process.exit(1);
+  }
+}
+
 const server = app.listen(env.port, () => {
-  console.log(`[server] Samadhan API listening on http://localhost:${env.port}`);
-  console.log(`[server] Health check: http://localhost:${env.port}/api/health`);
+  console.log(`[server] Samadhan API listening on port ${env.port}`);
+  if (connection) registerJobs();
 });
 
 server.on('error', (error) => {
-  console.error(`[server] Failed to start: ${error.message}`);
-  process.exitCode = 1;
-});
-
-// Start listening first, then connect. The health endpoint must be reachable
-// even while Atlas is connecting or when MONGO_URI is not configured yet.
-connectDB().then(async (connection) => {
-  if (!connection) return;
-  try {
-    await ensureDefaultSettings();
-    console.log('[settings] Default settings ensured.');
-    registerJobs();
-  } catch (error) {
-    console.error('[settings] Failed to ensure default settings:', error.message);
-  }
+  console.error('[server] Failed to start', error.code);
+  shutdown('listen failure', 1);
 });
 
 let isShuttingDown = false;
 
-const shutdown = (signal) => {
+const shutdown = (signal, exitCode = 0) => {
   if (isShuttingDown) return;
   isShuttingDown = true;
   console.log(`[server] ${signal} received. Closing HTTP server...`);
 
   server.close(async () => {
     await disconnectDB();
-    process.exit(0);
+    process.exit(exitCode);
   });
 
   // Do not hang forever if a socket refuses to close.
@@ -56,10 +64,11 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
 process.on('unhandledRejection', (reason) => {
-  console.error('[server] Unhandled promise rejection:', reason);
+  console.error('[server] Unhandled promise rejection:', reason?.name);
+  shutdown('unhandledRejection', 1);
 });
 
 process.on('uncaughtException', (error) => {
-  console.error('[server] Uncaught exception:', error);
-  shutdown('uncaughtException');
+  console.error('[server] Uncaught exception:', error.name);
+  shutdown('uncaughtException', 1);
 });

@@ -33,7 +33,7 @@ export default function HelperProfilePage() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -63,9 +63,12 @@ export default function HelperProfilePage() {
     } finally {
       setLoading(false);
     }
-  }, [helperId]);
+  }, [helperId, user?._id]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { setContact(null); setBookOpen(false); load(); }, [load]);
+  useEffect(() => {
+    if (!loading && location.hash === '#review') document.getElementById('review')?.scrollIntoView();
+  }, [loading, location.hash]);
 
   async function connect() {
     if (!isAuthenticated) {
@@ -134,7 +137,7 @@ export default function HelperProfilePage() {
   const { helper, ratingBreakdown, reviews, viewer } = data;
   const Icon = CATEGORY_ICONS[normalizeLocalCat(helper.categories?.[0])] ?? MapPin;
   const totalRatings = Object.values(ratingBreakdown).reduce((a, b) => a + b, 0);
-  const canReview = viewer.hasConnected || viewer.hasBooked;
+  const canReview = viewer.hasBooked;
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-8">
@@ -189,7 +192,7 @@ export default function HelperProfilePage() {
           </div>
 
           <div className="mt-5 border-t border-teal-50 pt-4">
-            {viewer.isOwner ? (
+            {helper.isSample ? <p className="inline-notice">{t('local.sampleWarning')}</p> : viewer.isOwner ? (
               <Link to="/local/dashboard"><Button variant="outline" className="border-teal-200 text-teal-800">{t('local.ownProfile')}</Button></Link>
             ) : (
               <div className="space-y-4">
@@ -204,7 +207,7 @@ export default function HelperProfilePage() {
                   </Button>
 
                   {!contact && (
-                    <Button variant="outline" onClick={connect} disabled={connecting} className="gap-2 border-teal-200 text-teal-800">
+                    <Button variant="outline" onClick={connect} disabled={connecting || !helper.isAvailable} className="gap-2 border-teal-200 text-teal-800">
                       {connecting ? <Loader2 className="h-4 w-4 animate-spin" /> : !isAuthenticated ? <LogIn className="h-4 w-4" aria-hidden="true" /> : <Phone className="h-4 w-4" aria-hidden="true" />}
                       {!isAuthenticated ? t('local.loginToConnect') : viewer.hasConnected ? t('local.showContact') : t('local.connect')}
                     </Button>
@@ -213,23 +216,14 @@ export default function HelperProfilePage() {
 
                 {contact && (
                   <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-4">
-                    {contact.isSample && (
-                      <p className="mb-2 rounded-lg bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700 ring-1 ring-amber-200">
-                        {t('local.sampleWarning')}
-                      </p>
-                    )}
                     <p className="text-lg font-bold tabular-nums text-slate-900">+91 {contact.phone}</p>
                     <div className="mt-3 flex flex-wrap gap-2">
-                      <a href={contact.isSample ? undefined : `tel:+91${contact.phone}`}>
-                        <Button size="sm" disabled={contact.isSample} className="gap-1.5 bg-teal-700 hover:bg-teal-800">
-                          <Phone className="h-3.5 w-3.5" aria-hidden="true" />{t('local.call')}
-                        </Button>
-                      </a>
-                      <a href={contact.whatsappUrl ?? undefined} target="_blank" rel="noopener noreferrer">
-                        <Button size="sm" variant="outline" disabled={!contact.whatsappUrl} className="gap-1.5 border-green-300 text-green-700">
-                          WhatsApp
-                        </Button>
-                      </a>
+                      <Button size="sm" asChild>
+                        <a href={'tel:+91' + contact.phone}><Phone />{t('local.call')}</a>
+                      </Button>
+                      {contact.whatsappUrl && <Button asChild size="sm" variant="outline">
+                        <a href={contact.whatsappUrl} target="_blank" rel="noopener noreferrer">{t('local.whatsapp')}</a>
+                      </Button>}
                     </div>
                     <p className="mt-3 flex items-start gap-1.5 text-xs text-amber-700">
                       <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -282,7 +276,7 @@ export default function HelperProfilePage() {
       </Card>
 
       {!viewer.isOwner && (
-        <Card className="mt-6">
+        <Card id="review" className="mt-6">
           <CardContent className="pt-6">
             <p className="font-bold text-slate-900">{viewer.myReview ? t('local.editReview') : t('local.rateReview')}</p>
             {canReview ? (
@@ -321,7 +315,7 @@ export default function HelperProfilePage() {
         </Card>
       )}
 
-      <BookServiceDialog helper={helper} open={bookOpen} onClose={() => setBookOpen(false)} onBooked={() => load()} />
+      <BookServiceDialog helper={helper} open={bookOpen} onClose={() => setBookOpen(false)} />
 
       <Dialog open={flagOpen} onClose={() => setFlagOpen(false)} title={t('local.flagTitle')}>
         <p className="text-sm text-slate-600">{t('local.flagHint')}</p>

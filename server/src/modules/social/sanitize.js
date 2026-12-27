@@ -13,6 +13,10 @@ export function sanitizeText(text, maxLength = 500) {
   if (!text) return '';
   
   let clean = String(text)
+    .normalize('NFKC')
+    .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '')
+    .replace(/\p{N}(?:[\s.()\-]?\p{N}){9,}/gu, '')
+    .replace(/(?:₹|rs\.?|inr)\s*[0-9,.]+/gi, '')
     .replace(URL_PATTERN, '')
     .replace(MENTION_PATTERN, '')
     .replace(HASHTAG_PATTERN, '')
@@ -29,7 +33,8 @@ export function sanitizeText(text, maxLength = 500) {
 
 export function sanitizeIssueForContent(issue) {
   return {
-    ...issue,
+    category: issue.category, supporterCount: issue.supporterCount,
+    location: { city: sanitizeText(issue.location?.city, 80), state: sanitizeText(issue.location?.state, 80) },
     title: sanitizeText(issue.title, 150),
     description: sanitizeText(issue.description, 500),
   };

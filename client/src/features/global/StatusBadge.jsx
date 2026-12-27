@@ -1,5 +1,4 @@
 import { useTranslation } from 'react-i18next';
-import { Flame, HandCoins } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import { normalizeCategoryKey } from './constants';
@@ -45,23 +44,6 @@ export function CategoryBadge({ category, className }) {
       )}
     >
       {t(`issues.categories.${key}`)}
-    </span>
-  );
-}
-
-export function IssueTypeBadge({ issueType = 'SOCIAL_EXPLOSION', className }) {
-  const { t } = useTranslation();
-  const isPool = issueType === 'POOL_FUNDS';
-  return (
-    <span
-      className={cn(
-        'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold',
-        isPool ? 'bg-teal-50 text-teal-800 ring-1 ring-teal-200' : 'bg-orange-50 text-orange-800 ring-1 ring-orange-200',
-        className,
-      )}
-    >
-      {isPool ? <HandCoins className="h-3 w-3" aria-hidden="true" /> : <Flame className="h-3 w-3" aria-hidden="true" />}
-      {t(`issues.types.${issueType}`)}
     </span>
   );
 }

@@ -37,6 +37,11 @@ const helperSchema = new mongoose.Schema(
       pincode: String,
     },
     radiusKm: { type: Number, default: 5, min: 1, max: 25 },
+    schedule: {
+      weekdays: { type: [Number], default: undefined },
+      hours: { type: [Number], default: undefined },
+    },
+    reservationVersion: { type: Number, select: false, default: 0 },
     isAvailable: { type: Boolean, default: true },
     verificationStatus: { type: String, enum: VERIFICATION_STATUSES, default: 'PENDING' },
     rejectionReason: { type: String, default: '' },

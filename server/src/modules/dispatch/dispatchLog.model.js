@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 export const DISPATCH_CHANNELS = ['EMAIL', 'N8N_WEBHOOK'];
-export const DISPATCH_STATUSES = ['PENDING', 'SENT', 'SIMULATED', 'FAILED', 'SKIPPED', 'CANCELLED'];
+export const DISPATCH_STATUSES = ['PENDING', 'SENDING', 'UNCERTAIN', 'SENT', 'SIMULATED', 'FAILED', 'SKIPPED', 'CANCELLED'];
 
 const dispatchLogSchema = new mongoose.Schema(
   {

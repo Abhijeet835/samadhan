@@ -2,8 +2,10 @@ import express from 'express';
 
 import * as bookingController from './booking.controller.js';
 import { authenticate } from '../../middleware/auth.middleware.js';
+import { rateLimit } from '../../middleware/rateLimit.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
 import {
+  availabilitySchema,
   bookingIdParamSchema,
   createBookingSchema,
   listBookingsQuerySchema,
@@ -14,7 +16,8 @@ const router = express.Router();
 
 router.use(authenticate);
 
-router.post('/', validate(createBookingSchema), bookingController.create);
+router.get('/availability', validate(availabilitySchema, 'query'), bookingController.availability);
+router.post('/', rateLimit({ max: 20, perUser: true }), validate(createBookingSchema), bookingController.create);
 router.get('/mine', validate(listBookingsQuerySchema, 'query'), bookingController.mine);
 router.get('/provider', validate(listBookingsQuerySchema, 'query'), bookingController.providerList);
 

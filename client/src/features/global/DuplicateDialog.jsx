@@ -7,26 +7,17 @@ import { ExternalLink, HeartHandshake, Loader2, MapPin } from 'lucide-react';
 import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
-import { formatPaise } from '@/features/wallet/money';
 import { CategoryBadge, StatusBadge } from './StatusBadge';
-import { useIssueMeta } from './useIssueMeta';
 
-/**
- * Shown when POST /api/issues returns 409 DUPLICATE_FOUND. Nothing has been
- * charged yet: the user can support the existing issue, force-create their
- * own (same idempotencyKey), view it, or cancel.
- */
-export default function DuplicateDialog({ duplicate, onClose, onForce, forcing }) {
-  const { t, i18n } = useTranslation();
+export default function DuplicateDialog({ duplicate, onClose, onForce, forcing, onSupported }) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
-  const meta = useIssueMeta();
   const [supporting, setSupporting] = useState(false);
   const [supportError, setSupportError] = useState(null);
   const keyRef = useRef(`support:${crypto.randomUUID()}`);
 
   if (!duplicate) return null;
 
-  const fee = meta?.supportFeePaise;
 
   async function supportExisting() {
     if (supporting) return;
@@ -35,12 +26,12 @@ export default function DuplicateDialog({ duplicate, onClose, onForce, forcing }
     try {
       await api.post(`/issues/${duplicate._id}/support`, { idempotencyKey: keyRef.current });
       toast.success(t('support.success'));
+      onSupported?.();
       navigate(`/issues/${duplicate._id}`);
     } catch (err) {
       const code = err.response?.data?.error?.code;
-      if (code === 'INSUFFICIENT_BALANCE') {
-        setSupportError(t('report.insufficient'));
-      } else if (code === 'ALREADY_SUPPORTED') {
+      if (code === 'ALREADY_SUPPORTED') {
+        onSupported?.();
         navigate(`/issues/${duplicate._id}`);
       } else {
         setSupportError(t('support.failed'));
@@ -64,9 +55,6 @@ export default function DuplicateDialog({ duplicate, onClose, onForce, forcing }
         </div>
         <p className="font-semibold text-slate-900">{duplicate.title}</p>
         <p className="mt-2 text-sm text-slate-600 tabular-nums">
-          {formatPaise(duplicate.fundPaise, i18n.language)}
-          <span className="ml-1 text-xs text-slate-400">{t('issues.fundLabel')}</span>
-          {' · '}
           {t('issues.supporters', { count: duplicate.supporterCount })}
         </p>
       </div>
@@ -79,7 +67,7 @@ export default function DuplicateDialog({ duplicate, onClose, onForce, forcing }
         {duplicate.canSupport && (
           <Button type="button" className="w-full gap-2" disabled={supporting || forcing} onClick={supportExisting}>
             {supporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <HeartHandshake className="h-4 w-4" />}
-            {fee !== undefined ? t('duplicate.supportCta', { amount: formatPaise(fee, i18n.language) }) : t('common.loading')}
+            {t('duplicate.supportCta')}
           </Button>
         )}
         <Button type="button" variant="outline" className="w-full gap-2" disabled={forcing || supporting} onClick={onForce}>

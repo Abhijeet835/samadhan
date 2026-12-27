@@ -1,4 +1,5 @@
 import * as adminService from './admin.service.js';
+import { buildReviewBrief } from './admin.brief.service.js';
 import { getDashboard } from './admin.dashboard.js';
 import { sendSuccess } from '../../utils/apiResponse.js';
 
@@ -8,10 +9,10 @@ const wrap = (fn) => async (req, res, next) => {
 
 export const listIssues = wrap((req) => adminService.listAdminIssues(req.validated.query));
 export const getIssue = wrap((req) => adminService.getAdminIssue(req.params.issueId));
+export const brief = wrap(req => buildReviewBrief(req.params.issueId, req.body.language));
 export const transition = wrap((req) => adminService.adminTransition(req.params.issueId, req.body.status, req.body.note, req.user));
 export const assignAuthority = wrap((req) => adminService.assignAuthority(req.params.issueId, req.body.authorityId, req.user));
 export const authorityReply = wrap((req) => adminService.authorityReply(req.params.issueId, req.body.message, req.body.authorityId, req.user));
-export const credit = wrap((req) => adminService.platformCredit(req.params.issueId, req.body.amountPaise, req.body.reason, req.body.idempotencyKey, req.user));
 export const dismissFlags = wrap((req) => adminService.dismissIssueFlags(req.params.issueId, req.user));
 
 export const listUsers = wrap((req) => adminService.listAdminUsers(req.validated.query));

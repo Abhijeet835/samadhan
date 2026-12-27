@@ -16,7 +16,7 @@ function issueFacts(issue, clientUrl) {
     .filter(Boolean)
     .join(', ');
   return {
-    title: issue.title,
+    title: String(issue.title).replace(/[\r\n]+/g, ' '),
     category: issue.category,
     address,
     mapLink: `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=17/${lat}/${lng}`,
@@ -24,7 +24,7 @@ function issueFacts(issue, clientUrl) {
     reportedAt: new Date(issue.createdAt).toISOString().replace('T', ' ').slice(0, 16) + ' UTC',
     supporterCount: issue.supporterCount,
     issueUrl: `${clientUrl}/issues/${issue._id}`,
-    photos: (issue.photos ?? []).slice(0, 3),
+    photos: [],
   };
 }
 
@@ -34,9 +34,9 @@ export function renderEscalationEmail({ issue, authority, clientUrl }) {
   const subject = `Community issue escalation: ${f.title}`;
 
   const disclaimerEn =
-    'Samadhan is a community issue-tracking prototype and NOT an official government portal. This message is shared for information and civic follow-up only.';
+    'Samadhan is an independent community platform and NOT an official government portal. This message is shared for information and civic follow-up only.';
   const disclaimerHi =
-    'समाधान एक सामुदायिक समस्या-ट्रैकिंग प्रोटोटाइप है, कोई आधिकारिक सरकारी पोर्टल नहीं। यह संदेश केवल जानकारी और नागरिक अनुवर्ती कार्रवाई हेतु साझा किया गया है।';
+    'समाधान एक स्वतंत्र सामुदायिक मंच है, कोई आधिकारिक सरकारी पोर्टल नहीं। यह संदेश केवल जानकारी और नागरिक अनुवर्ती कार्रवाई हेतु साझा किया गया है।';
 
   const bodyText = [
     `To,`,

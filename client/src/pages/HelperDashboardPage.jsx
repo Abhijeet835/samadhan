@@ -2,28 +2,21 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
-import { AlertTriangle, CalendarCheck, CheckCircle2, Clock, IndianRupee, Loader2, Star, Users } from 'lucide-react';
+import { AlertTriangle, CalendarCheck, CheckCircle2, Clock, Star, Users } from 'lucide-react';
 
 import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
-import { LOCAL_CATEGORIES, normalizeLocalCat } from '@/features/local/constants';
-import { formatPaise, formatTxnDate } from '@/features/wallet/money';
+import ProviderForm from '@/features/local/ProviderForm';
+import WorkingHours from '@/features/local/WorkingHours';
+import BookingCard from '@/features/local/BookingCard';
+import { formatTxnDate } from '@/features/wallet/money';
 import { getErrorMessage } from '@/lib/errors';
-import { getStateLabel } from '@/lib/indiaLocations';
 import { useNotifications } from '@/features/notifications/useNotifications';
 
 const DASHBOARD_TABS = ['bookings', 'contacts', 'profile', 'reviews'];
 
-const BOOKING_BADGE = {
-  PENDING: 'bg-amber-100 text-amber-800',
-  ACCEPTED: 'bg-blue-100 text-blue-800',
-  IN_PROGRESS: 'bg-purple-100 text-purple-800',
-  COMPLETED: 'bg-emerald-100 text-emerald-800',
-  REJECTED: 'bg-red-100 text-red-700',
-  CANCELLED: 'bg-slate-200 text-slate-700',
-};
 
 export default function HelperDashboardPage() {
   const { t, i18n } = useTranslation();
@@ -32,50 +25,44 @@ export default function HelperDashboardPage() {
   const { unreadCount } = useNotifications();
   const lastUnread = useRef(null);
   const [data, setData] = useState(null);
-  const [categories, setCategories] = useState(LOCAL_CATEGORIES);
   const [bookings, setBookings] = useState([]);
-  const [bookingSummary, setBookingSummary] = useState({ completedCount: 0, grossPaise: 0, commissionPaise: 0, netPayoutPaise: 0 });
+  const [bookingSummary, setBookingSummary] = useState({});
+  const [slots, setSlots] = useState([]);
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
+  const request = useRef(null);
   const requestedTab = searchParams.get('tab');
   const [tab, setTab] = useState(() => (DASHBOARD_TABS.includes(requestedTab) ? requestedTab : 'bookings'));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [actingId, setActingId] = useState(null);
-  const [edit, setEdit] = useState(null);
 
   const load = useCallback(async () => {
+    request.current?.abort();
+    const ctl = new AbortController();
+    request.current = ctl;
     setError(false);
     try {
       const [dashRes, bookRes, metaRes] = await Promise.all([
-        api.get('/helpers/me/dashboard', { params: { limit: 50 } }),
-        api.get('/bookings/provider'),
-        api.get('/helpers/meta').catch(() => null),
+        api.get('/helpers/me/dashboard', { signal: ctl.signal, params: { limit: 50 } }),
+        api.get('/bookings/provider', { signal: ctl.signal, params: { page } }),
+        api.get('/helpers/meta', { signal: ctl.signal }).catch(() => null),
       ]);
-      if (Array.isArray(metaRes?.data?.categories) && metaRes.data.categories.length > 0) {
-        setCategories(metaRes.data.categories);
-      }
+      if (ctl.signal.aborted) return;
+      setSlots(metaRes?.data?.serviceSlots ?? []);
+      setPages(bookRes.data.pagination.totalPages);
       setData(dashRes.data);
-      const h = dashRes.data.helper;
-      setEdit({
-        displayName: h.displayName,
-        phone: h.phone,
-        categories: (h.categories ?? []).map(normalizeLocalCat),
-        basePriceRupees: Math.round((h.basePricePaise ?? 29900) / 100),
-        bio: h.bio,
-        priceHint: h.priceHint,
-        radiusKm: h.radiusKm,
-      });
       setBookings(bookRes.data.items ?? []);
       setBookingSummary(bookRes.data.summary ?? {});
     } catch (err) {
+      if (ctl.signal.aborted) return;
       if (err.response?.status === 404) navigate('/local/register', { replace: true });
       else setError(true);
     } finally {
-      setLoading(false);
+      if (!ctl.signal.aborted) setLoading(false);
     }
-  }, [navigate]);
+  }, [navigate, page]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); return () => request.current?.abort(); }, [load]);
 
   // A new contact/booking notification should refresh this page so the
   // "who contacted me" list and its New badges stay current without a reload.
@@ -110,58 +97,6 @@ export default function HelperDashboardPage() {
     }
   }
 
-  async function updateBookingStatus(bookingId, status) {
-    setActingId(bookingId);
-    try {
-      await api.post(`/bookings/${bookingId}/transition`, { status });
-      toast.success(t('bookings.statusUpdated'));
-      load();
-    } catch (err) {
-      toast.error(getErrorMessage(err, t));
-    } finally {
-      setActingId(null);
-    }
-  }
-
-  function toggleCategory(cat) {
-    setEdit((prev) => {
-      const has = prev.categories.includes(cat);
-      if (has) {
-        if (prev.categories.length === 1) return prev;
-        return { ...prev, categories: prev.categories.filter((c) => c !== cat) };
-      }
-      if (prev.categories.length >= 4) return prev;
-      return { ...prev, categories: [...prev.categories, cat] };
-    });
-  }
-
-  async function saveProfile(e) {
-    e.preventDefault();
-    if (saving) return;
-    setSaving(true);
-    try {
-      const res = await api.patch('/helpers/me', {
-        displayName: edit.displayName,
-        phone: edit.phone,
-        categories: edit.categories,
-        basePricePaise: Math.max(100, Math.round((Number(edit.basePriceRupees) || 299) * 100)),
-        bio: edit.bio,
-        priceHint: edit.priceHint,
-        radiusKm: Number(edit.radiusKm),
-      });
-      setData((prev) => ({ ...prev, helper: res.data.helper }));
-      if (res.data.helper.verificationStatus === 'PENDING' && data.helper.verificationStatus === 'VERIFIED') {
-        toast(t('local.reverifyNotice'), { duration: 6000 });
-      } else {
-        toast.success(t('local.saved'));
-      }
-    } catch (err) {
-      toast.error(getErrorMessage(err, t));
-    } finally {
-      setSaving(false);
-    }
-  }
-
   if (error && !data) {
     return (
       <div className="mx-auto max-w-4xl px-4 py-12">
@@ -184,7 +119,7 @@ export default function HelperDashboardPage() {
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-8">
-      <h1 className="text-3xl font-extrabold tracking-tight text-slate-900">{t('local.dashboardTitle')}</h1>
+      <h1 className="section-title">{t('local.dashboardTitle')}</h1>
 
       <div
         className={cn(
@@ -213,7 +148,7 @@ export default function HelperDashboardPage() {
       <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[
           { label: t('bookings.completedTitle'), value: bookingSummary.completedCount ?? helper.bookingCount ?? 0, icon: CalendarCheck },
-          { label: t('bookings.netEarnings'), value: formatPaise(bookingSummary.netPayoutPaise ?? helper.totalEarningsPaise ?? 0, i18n.language), icon: IndianRupee },
+          { label: t('bookings.requests'), value: bookingSummary.counts?.PENDING ?? 0, icon: Clock },
           { label: t('local.statRating'), value: stats.ratingAvg ? `${stats.ratingAvg.toFixed(1)} (${stats.ratingCount})` : '—', icon: Star },
           { label: t('local.statConnects'), value: stats.connectCount, icon: Users },
         ].map(({ label, value, icon: Icon }) => (
@@ -239,14 +174,14 @@ export default function HelperDashboardPage() {
             aria-label={t('local.availableNow')}
             aria-checked={helper.isAvailable}
             onClick={toggleAvailable}
-            className={cn('relative h-7 w-12 rounded-full transition-colors', helper.isAvailable ? 'bg-teal-600' : 'bg-slate-300')}
+            className={cn('relative h-7 w-12 shrink-0 rounded-full transition-colors', helper.isAvailable ? 'bg-teal-600' : 'bg-slate-300')}
           >
             <span className={cn('absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all', helper.isAvailable ? 'left-6' : 'left-1')} />
           </button>
         </CardContent>
       </Card>
 
-      <div className="tab-bar mt-6" role="tablist">
+      <div className="tab-bar mt-6 grid grid-cols-2 sm:flex" aria-label={t('local.dashboardTitle')} role="tablist">
         {DASHBOARD_TABS.map((key) => (
           <button
             key={key}
@@ -266,111 +201,25 @@ export default function HelperDashboardPage() {
         ))}
       </div>
 
+      {error && <div className="inline-notice mt-4">{t('local.loadFailed')}<button onClick={load} className="text-link">{t('common.retry')}</button></div>}
       {tab === 'bookings' && (
         <div className="mt-5 space-y-4">
-          {bookingSummary.commissionPaise > 0 && (
-            <div className="rounded-xl border border-teal-100 bg-teal-50/50 p-3 text-xs font-medium text-teal-900">
-              {t('bookings.commissionBanner', {
-                gross: formatPaise(bookingSummary.grossPaise, i18n.language),
-                commission: formatPaise(bookingSummary.commissionPaise, i18n.language),
-                net: formatPaise(bookingSummary.netPayoutPaise, i18n.language),
-              })}
-            </div>
-          )}
-
-          {bookings.length === 0 ? (
-            <Card><CardContent className="py-10 text-center text-sm text-slate-500">{t('bookings.emptyProvider')}</CardContent></Card>
-          ) : (
-            bookings.map((b) => (
-              <Card key={b._id} className="border-slate-200">
-                <CardContent className="pt-5">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <span className={cn('inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-bold', BOOKING_BADGE[b.status] ?? 'bg-slate-100')}>
-                        {t(`bookings.statuses.${b.status}`)}
-                      </span>
-                      <h3 className="mt-1.5 font-bold text-slate-900">{b.serviceTitle}</h3>
-                      <p className="text-xs text-slate-500">
-                        {b.consumerName} · {b.scheduledDate} ({b.timeSlot})
-                      </p>
-                      <p className="mt-1 text-xs text-slate-600">{[b.serviceAddress?.address, b.serviceAddress?.city, getStateLabel(b.serviceAddress?.state, i18n.language)].filter(Boolean).join(', ')}</p>
-                    </div>
-                    <div className="text-right text-xs">
-                      <p className="text-base font-extrabold tabular-nums text-slate-900">{formatPaise(b.amountPaise, i18n.language)}</p>
-                      <p className="text-slate-500">{t('bookings.payoutLine', { payout: formatPaise(b.providerPayoutPaise, i18n.language), pct: b.commissionRatePercent })}</p>
-                    </div>
-                  </div>
-
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    {b.status === 'PENDING' && (
-                      <>
-                        <Button size="sm" disabled={actingId === b._id} onClick={() => updateBookingStatus(b._id, 'ACCEPTED')} className="bg-teal-700 hover:bg-teal-800">
-                          {t('bookings.actions.accept')}
-                        </Button>
-                        <Button size="sm" variant="outline" disabled={actingId === b._id} onClick={() => updateBookingStatus(b._id, 'REJECTED')} className="text-red-600">
-                          {t('bookings.actions.reject')}
-                        </Button>
-                      </>
-                    )}
-                    {b.status === 'ACCEPTED' && (
-                      <>
-                        <Button size="sm" disabled={actingId === b._id} onClick={() => updateBookingStatus(b._id, 'IN_PROGRESS')} className="bg-blue-600 hover:bg-blue-700">
-                          {t('bookings.actions.start')}
-                        </Button>
-                        <Button size="sm" disabled={actingId === b._id} onClick={() => updateBookingStatus(b._id, 'COMPLETED')} className="bg-emerald-600 hover:bg-emerald-700">
-                          {t('bookings.actions.complete')}
-                        </Button>
-                      </>
-                    )}
-                    {b.status === 'IN_PROGRESS' && (
-                      <Button size="sm" disabled={actingId === b._id} onClick={() => updateBookingStatus(b._id, 'COMPLETED')} className="bg-emerald-600 hover:bg-emerald-700">
-                        {t('bookings.actions.complete')}
-                      </Button>
-                    )}
-                  </div>
-                </CardContent>
-              </Card>
-            ))
-          )}
+          <p className="text-sm text-muted-foreground">{t('bookings.direct')}</p>
+          {bookings.length === 0 && <p className="quiet-panel text-center text-muted-foreground">{t('bookings.emptyProvider')}</p>}
+          {bookings.map(b => <BookingCard key={b._id} provider booking={b} onChange={load} />)}
+          {pages > 1 && <div className="flex items-center justify-between gap-2">
+            <Button size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>{t('bookings.previousPage')}</Button>
+            <p className="text-sm">{page} / {pages}</p>
+            <Button size="sm" disabled={page >= pages} onClick={() => setPage(page + 1)}>{t('bookings.nextPage')}</Button>
+          </div>}
         </div>
       )}
 
-      {tab === 'profile' && (
-        <Card className="mt-5">
-          <CardContent className="pt-6">
-            <p className="font-bold text-slate-900">{t('local.editProfile')}</p>
-            <form onSubmit={saveProfile} className="mt-3 space-y-3">
-              <input className="field-input" value={edit.displayName} onChange={(e) => setEdit({ ...edit, displayName: e.target.value })} maxLength={80} />
-              <input className="field-input" value={edit.phone} onChange={(e) => setEdit({ ...edit, phone: e.target.value.replace(/\D/g, '').slice(0, 10) })} pattern="[6-9][0-9]{9}" />
-              <div className="flex flex-wrap gap-1.5">
-                {categories.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => toggleCategory(c)}
-                    className={cn('rounded-full px-3 py-1 text-xs font-semibold transition', edit.categories.includes(c) ? 'bg-teal-700 text-white' : 'bg-slate-100 text-slate-600')}
-                  >
-                    {t(`local.categories.${c}`)}
-                  </button>
-                ))}
-              </div>
-              <textarea className="field-input" rows={3} value={edit.bio} onChange={(e) => setEdit({ ...edit, bio: e.target.value })} minLength={20} maxLength={600} />
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <input className="field-input" type="number" min={50} max={50000} value={edit.basePriceRupees} onChange={(e) => setEdit({ ...edit, basePriceRupees: e.target.value })} />
-                <input className="field-input" value={edit.priceHint} onChange={(e) => setEdit({ ...edit, priceHint: e.target.value })} maxLength={80} />
-                <select className="field-input" value={edit.radiusKm} onChange={(e) => setEdit({ ...edit, radiusKm: e.target.value })}>
-                  {Array.from({ length: 25 }, (_, i) => i + 1).map((km) => <option key={km} value={km}>{km} km</option>)}
-                </select>
-              </div>
-              <p className="text-xs text-amber-700">{t('local.reverifyHint')}</p>
-              <Button type="submit" disabled={saving} className="gap-2 bg-teal-700 hover:bg-teal-800">
-                {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-                {t('profile.save')}
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
+      {tab === 'profile' && slots.length > 0 && (
+        <WorkingHours helper={helper} slots={slots} onChange={fresh => setData(prev => ({ ...prev, helper: fresh }))} />
       )}
+
+      {tab === 'profile' && <ProviderForm helper={helper} onSaved={fresh => setData(prev => ({ ...prev, helper: fresh }))} />}
 
       {tab === 'contacts' && (
         <Card className="mt-5">

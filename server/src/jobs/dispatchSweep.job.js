@@ -10,12 +10,16 @@ const MAX_ATTEMPTS = 5;
  */
 export async function runDispatchSweepOnce() {
   const cutoff = new Date(Date.now() - STUCK_MS);
+  // A crash after SMTP acceptance is ambiguous. Leave it for verification
+  // instead of blindly sending another message.
+  await DispatchLog.updateMany({ status: 'SENDING', updatedAt: { $lte: cutoff } },
+    { $set: { status: 'UNCERTAIN', reason: 'CHECK_DELIVERY' } });
   const stuck = await DispatchLog.find({
     status: 'PENDING',
     updatedAt: { $lte: cutoff },
     attempts: { $lt: MAX_ATTEMPTS },
   })
-    .select('_id')
+    .sort({ updatedAt: 1 }).limit(50).select('_id')
     .lean();
 
   let rerun = 0;

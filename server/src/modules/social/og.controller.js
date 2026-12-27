@@ -5,6 +5,7 @@
 
 import mongoose from 'mongoose';
 import Issue from '../issues/issue.model.js';
+import { sanitizeIssueForContent } from './sanitize.js';
 import SocialPost from './socialPost.model.js';
 import { env } from '../../config/env.js';
 
@@ -83,24 +84,25 @@ export async function ogPage(req, res) {
       );
     }
     
-    // Fetch official social posts (non-TAKEN_DOWN)
+    // Only confirmed, public links belong on the shared page.
     const socialPosts = await SocialPost.find({
       issueId: id,
-      status: { $nin: ['TAKEN_DOWN', 'FAILED'] },
+      status: 'POSTED', externalUrl: /^https:\/\//i,
     })
       .select('platform externalUrl')
       .lean();
     
     // Build OG meta tags
-    const title = escapeHtml(issue.title);
-    const description = escapeHtml(issue.description.slice(0, 200));
+    const content = sanitizeIssueForContent(issue);
+    const title = escapeHtml(content.title);
+    const description = escapeHtml(content.description.slice(0, 200));
     const ogImage = issue.photos?.[0] || (env.defaultSocialImageUrl || '');
     const ogUrl = `${env.publicShareBaseUrl || env.clientUrl}/i/${id}`;
     
     const statusLabel = issue.status === 'ACTIVE' ? 'Active' :
                         issue.status === 'RESOLVED' ? 'Resolved' : issue.status;
     const tierLabel = issue.explosionTriggered
-      ? (issue.issueType === 'POOL_FUNDS' ? 'Funding Goal Reached' : 'Public Explosion Triggered')
+      ? 'Support target reached'
       : `${issue.importance || 'MEDIUM'} Priority`;
     
     const html = `
@@ -136,7 +138,7 @@ export async function ogPage(req, res) {
       color: #333;
     }
     .header {
-      border-bottom: 2px solid #0EA5E9;
+      border-bottom: 2px solid #0b4d41;
       padding-bottom: 16px;
       margin-bottom: 24px;
     }
@@ -171,7 +173,7 @@ export async function ogPage(req, res) {
     }
     .cta {
       display: inline-block;
-      background: #0EA5E9;
+      background: #0b4d41;
       color: white;
       padding: 12px 24px;
       border-radius: 8px;
@@ -180,7 +182,7 @@ export async function ogPage(req, res) {
       font-weight: 600;
     }
     .cta:hover {
-      background: #0284C7;
+      background: #123d34;
     }
     .social-links {
       margin: 24px 0;
@@ -188,7 +190,7 @@ export async function ogPage(req, res) {
     .social-links a {
       display: inline-block;
       margin-right: 12px;
-      color: #0EA5E9;
+      color: #0b4d41;
       text-decoration: none;
     }
     .disclaimer {
@@ -215,11 +217,11 @@ export async function ogPage(req, res) {
   
   ${issue.photos?.[0] ? `<img src="${escapeHtml(issue.photos[0])}" alt="Issue photo" class="photo">` : ''}
   
-  <p>${description}...</p>
+  <p>${description}</p>
   
   <div class="info">
-    <strong>Category:</strong> ${escapeHtml(issue.category)} · <strong>Type:</strong> ${escapeHtml(issue.issueType || 'SOCIAL_EXPLOSION')}<br>
-    <strong>Location:</strong> ${escapeHtml([issue.location?.city, issue.location?.state, 'India'].filter(Boolean).join(', '))}<br>
+    <strong>Category</strong> ${escapeHtml(issue.category.toLowerCase().replaceAll('_', ' '))}<br>
+    <strong>Location:</strong> ${escapeHtml([content.location.city, content.location.state, 'India'].filter(Boolean).join(', '))}<br>
     <strong>Community Support:</strong> ${issue.supporterCount} ${issue.supporterCount === 1 ? 'person' : 'people'}
     ${issue.resolution?.organizationName ? `<br><strong>Solved By:</strong> ${escapeHtml(issue.resolution.organizationName)} (${escapeHtml(issue.resolution.solverType || '')})` : ''}
   </div>
@@ -230,7 +232,7 @@ export async function ogPage(req, res) {
     <div class="social-links">
       <h3>Official Samadhan Posts:</h3>
       ${socialPosts.filter(p => p.externalUrl).map(p => 
-        `<a href="${escapeHtml(p.externalUrl)}" target="_blank">${escapeHtml(p.platform)}</a>`
+        `<a href="${escapeHtml(p.externalUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(p.platform)}</a>`
       ).join(' ')}
     </div>
   ` : ''}

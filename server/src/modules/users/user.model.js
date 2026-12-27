@@ -49,7 +49,7 @@ const userSchema = new mongoose.Schema(
         enum: ['Point'],
       },
       coordinates: {
-        type: [Number], // [longitude, latitude]
+        type: [Number], default: undefined, // [longitude, latitude]
       },
       address: String,
       city: String,
@@ -61,6 +61,11 @@ const userSchema = new mongoose.Schema(
       enum: ['GLOBAL', 'LOCAL'],
       default: 'GLOBAL',
     },
+    // New registrations and explicit phone changes participate in the unique
+    // index. Legacy sample records can contain duplicate placeholder numbers.
+    phoneClaimed: { type: Boolean, select: false },
+    sessionVersion: { type: Number, default: 0 },
+    emailUpdates: { type: Boolean, default: false },
     isEmailVerified: {
       type: Boolean,
       default: false,
@@ -86,6 +91,11 @@ userSchema.index({ 'homeLocation': '2dsphere' });
 
 // Index for role queries
 userSchema.index({ role: 1 });
+userSchema.index({ phone: 1 }, { unique: true, partialFilterExpression: { phoneClaimed: true } });
+userSchema.index({ phone: 1, _id: 1 });
+userSchema.pre('validate', function () {
+  if (this.isNew || this.isModified('phone')) this.phoneClaimed = true;
+});
 
 // Virtual for full location display
 userSchema.virtual('fullAddress').get(function () {
@@ -104,6 +114,8 @@ userSchema.set('toJSON', {
   virtuals: true,
   transform: (doc, ret) => {
     delete ret.password;
+    delete ret.sessionVersion;
+    delete ret.phoneClaimed;
     delete ret.__v;
     return ret;
   },
@@ -113,6 +125,8 @@ userSchema.set('toObject', {
   virtuals: true,
   transform: (doc, ret) => {
     delete ret.password;
+    delete ret.sessionVersion;
+    delete ret.phoneClaimed;
     delete ret.__v;
     return ret;
   },

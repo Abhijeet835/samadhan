@@ -19,9 +19,8 @@ import {
 
 const router = express.Router();
 
-// Exported so tests can reset the per-IP buckets between cases.
-export const searchRateLimiter = rateLimit({ windowMs: 60_000, max: 100 });
-export const connectRateLimiter = rateLimit({ windowMs: 60_000, max: 20 });
+const searchRateLimiter = rateLimit({ windowMs: 60_000, max: 100 });
+const connectRateLimiter = rateLimit({ windowMs: 60_000, max: 20 });
 
 // Static routes BEFORE /:helperId so the param never swallows them.
 router.get('/meta', helperController.meta);

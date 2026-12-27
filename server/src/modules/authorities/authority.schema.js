@@ -25,7 +25,11 @@ export const createAuthoritySchema = z.object({
   isFallback: z.boolean().optional().default(false),
 });
 
-export const updateAuthoritySchema = createAuthoritySchema.partial();
+// Omit create defaults on partial updates. A name edit must never reactivate a disabled inbox.
+export const updateAuthoritySchema = z.object(Object.fromEntries(
+  Object.entries(createAuthoritySchema.shape).map(([key, field]) =>
+    [key, (field instanceof z.ZodDefault ? field.removeDefault() : field).optional()]),
+));
 
 export const authorityIdParamSchema = z.object({
   id: z.string().regex(/^[0-9a-fA-F]{24}$/, 'Invalid authority id'),

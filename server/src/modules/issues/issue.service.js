@@ -1,4 +1,8 @@
 import mongoose from 'mongoose';
+import { createHash } from 'node:crypto';
+import { env } from '../../config/env.js';
+import { requireOwnedImages } from '../uploads/uploads.service.js';
+import IssueArea from './issueArea.model.js';
 
 import Issue, {
   ISSUE_CATEGORIES,
@@ -11,21 +15,20 @@ import IssueSupport from './issueSupport.model.js';
 import IssueUpdate from './issueUpdate.model.js';
 import IssueFlag from '../admin/issueFlag.model.js';
 import User from '../users/user.model.js';
-import Wallet from '../wallet/wallet.model.js';
 import WalletTxn from '../wallet/walletTxn.model.js';
 import {
   chargeWallet,
-  getEffectiveTierThresholds,
   getImportanceThresholds,
-  getPoolGoalDefaults,
   getSetting,
 } from '../wallet/wallet.service.js';
-import { checkTiers } from '../tiers/tier.service.js';
+import { claimSupportTarget, processCampaign } from '../tiers/campaign.service.js';
 import { cancelOpenDispatchForIssue, getEscalationSummary } from '../dispatch/dispatch.service.js';
 import { removeIssuePostsRemote, takedownIssuePosts } from '../social/social.service.js';
 import { notifyUsers } from '../notifications/notification.service.js';
 import { normalizeRole } from '../../utils/jwt.util.js';
 import { INDIA_STATES_AND_UTS, normalizeIndianState } from '../../constants/indiaLocations.js';
+import { assertNoContactInfo } from '../../utils/contactGuard.util.js';
+import { snapshot, writeAudit } from '../../utils/audit.util.js';
 import { ApiError } from '../../utils/apiResponse.js';
 
 /**
@@ -65,206 +68,108 @@ export async function flagIssue({ userId, issueId, reason, comment }) {
   return { flagCount };
 }
 
-/**
- * Nearest open issue of the SAME category within settings.duplicateRadiusM
- * metres, reported in the last settings.duplicateDays days. $geoNear must be
- * the first aggregation stage. Known limitation: two simultaneous reports at
- * the same spot can both pass (accepted for the prototype).
- */
-export async function findDuplicate({ category, coordinates }) {
-  const [radiusM, days] = await Promise.all([
-    getSetting('duplicateRadiusM'),
-    getSetting('duplicateDays'),
-  ]);
-  const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
-
-  const runNear = () =>
-    Issue.aggregate([
-      {
-        $geoNear: {
-          near: { type: 'Point', coordinates },
-          distanceField: 'distanceM',
-          spherical: true,
-          key: 'location',
-          maxDistance: radiusM,
-          query: {
-            category,
-            status: { $nin: ['CLOSED', 'REJECTED'] },
-            createdAt: { $gte: cutoff },
-          },
-        },
-      },
-      { $limit: 1 },
-    ]);
-
-  let hit;
-  try {
-    [hit] = await runNear();
-  } catch (error) {
-    // Ensure 2dsphere index is ready on cold starts/tests before failing.
-    if (error?.code === 291) {
-      await Issue.init();
-      [hit] = await runNear();
-    } else {
-      throw error;
-    }
-  }
-
-  return hit ?? null;
+// Reports that fall inside the configured radius share at least one grid
+// cell. Updating those short-lived guards before the geo query serializes
+// simultaneous submissions without locking unrelated categories or cities.
+function areaKeys(category, [lng, lat], radiusM) {
+  const step = radiusM / 110_000;
+  const x = Math.floor(lng * Math.cos(40 * Math.PI / 180) / step);
+  const y = Math.floor(lat / step);
+  return [`${category}:${x}:${y}`, `${category}:${x + 1}:${y}`,
+    `${category}:${x}:${y + 1}`, `${category}:${x + 1}:${y + 1}`].sort();
 }
 
-/**
- * Report a Global issue. ONE transaction: debit reportFeePaise (from settings)
- * → create issue (fundPaise = fee, supporterCount = 1) → reporter support row
- * → timeline row → REPORT_FEE ledger row with issueId.
- *
- * A replayed idempotencyKey returns the original issue without charging again.
- */
-export async function createIssue({ reporterId, data }) {
-  const { idempotencyKey, force, language: requestedLang, issueLang: explicitLang, ...issueData } = data;
+async function checkNearby({ category, coordinates, radiusM, days, reporterId, session, keys }) {
+  await IssueArea.updateMany({ _id: { $in: keys } }, { $inc: { revision: 1 } }, { session });
+  const cutoff = new Date(Date.now() - days * 86400_000);
+  const duplicate = await Issue.findOne({
+    category, status: { $in: SUPPORTABLE_STATUSES }, createdAt: { $gte: cutoff },
+    location: { $geoWithin: { $centerSphere: [coordinates, radiusM / 6371000] } },
+  }).sort({ supporterCount: -1, createdAt: -1 }).session(session).lean();
+  if (!duplicate) return;
 
-  const disabled = await getSetting('disabledIssueCategories');
-  if ((disabled ?? []).includes(issueData.category)) {
+  const support = await IssueSupport.exists({ issueId: duplicate._id, userId: reporterId }).session(session);
+  const [lng, lat] = duplicate.location.coordinates;
+  const dx = (lng - coordinates[0]) * Math.cos(lat * Math.PI / 180);
+  const dy = lat - coordinates[1];
+  const existingIssue = {
+    _id: duplicate._id, title: duplicate.title, titleHi: duplicate.titleHi,
+    category: duplicate.category, status: duplicate.status, supporterCount: duplicate.supporterCount,
+    photos: duplicate.photos?.slice(0, 1), distanceM: Math.round(Math.hypot(dx, dy) * 111195),
+    createdAt: duplicate.createdAt, hasSupported: !!support,
+    isReporter: String(duplicate.reporterId) === String(reporterId),
+    canSupport: !support && duplicate.issueType !== 'POOL_FUNDS',
+  };
+  throw new ApiError('A similar report already exists nearby.', 409, 'DUPLICATE_FOUND', { existingIssue });
+}
+
+function keyConflict() {
+  return new ApiError('This request key has already been used.', 409, 'IDEMPOTENCY_KEY_CONFLICT');
+}
+
+async function replayReport(requestKey, reporterId, requestHash) {
+  const row = await IssueSupport.findOne({ requestKey }).select('+requestHash').lean();
+  if (!row) return null;
+  if (!row.isReporter || String(row.userId) !== String(reporterId) || row.requestHash !== requestHash) throw keyConflict();
+  const issue = await Issue.findById(row.issueId).lean();
+  if (!issue) throw keyConflict();
+  return { issue, idempotent: true };
+}
+
+export async function createIssue({ reporterId, data }) {
+  const { idempotencyKey: requestKey, force, language, issueLang, ...fields } = data;
+  const requestHash = createHash('sha256').update(JSON.stringify({ language, issueLang, ...fields })).digest('hex');
+  const replay = await replayReport(requestKey, reporterId, requestHash);
+  if (replay) return replay;
+
+  const demo = await getSetting('demoMode');
+  const [disabled, thresholds, radiusM, days, reporter] = await Promise.all([
+    getSetting('disabledIssueCategories'), getImportanceThresholds(demo), getSetting('duplicateRadiusM'),
+    getSetting('duplicateDays'), User.findById(reporterId).select('role').lean(),
+  ]);
+  if (disabled.includes(fields.category)) {
     throw new ApiError('This category is currently disabled.', 400, 'CATEGORY_DISABLED');
   }
-
-  const existingTxn = await WalletTxn.findOne({ idempotencyKey });
-  if (existingTxn?.issueId) {
-    const existing = await Issue.findById(existingTxn.issueId);
-    if (existing) {
-      return { issue: existing.toObject(), idempotent: true };
-    }
+  assertNoContactInfo({ ...fields, ...fields.location });
+  await requireOwnedImages(reporterId, fields.photos);
+  const coordinates = fields.location.coordinates;
+  const keys = areaKeys(fields.category, coordinates, radiusM);
+  if (!force) {
+    await IssueArea.bulkWrite(keys.map((_id) => ({
+      updateOne: { filter: { _id }, update: { $setOnInsert: { revision: 0 } }, upsert: true },
+    })));
   }
 
-  // Duplicate check runs AFTER the idempotent replay so a retry is never
-  // blocked by the issue it created itself.
-  if (force !== true) {
-    const duplicate = await findDuplicate({
-      category: issueData.category,
-      coordinates: issueData.location.coordinates,
-    });
-    if (duplicate) {
-      const viewerSupport = await IssueSupport.findOne({
-        issueId: duplicate._id,
-        userId: reporterId,
-      }).lean();
-      const existingIssue = {
-        _id: duplicate._id,
-        title: duplicate.title,
-        category: duplicate.category,
-        status: duplicate.status,
-        fundPaise: duplicate.fundPaise,
-        supporterCount: duplicate.supporterCount,
-        photos: duplicate.photos?.length ? [duplicate.photos[0]] : [],
-        distanceM: Math.round(duplicate.distanceM),
-        createdAt: duplicate.createdAt,
-        hasSupported: !!viewerSupport,
-        isReporter: String(duplicate.reporterId) === String(reporterId),
-        canSupport: !viewerSupport && SUPPORTABLE_STATUSES.includes(duplicate.status),
-      };
-      throw new ApiError(
-        'A similar issue was already reported nearby.',
-        409,
-        'DUPLICATE_FOUND',
-        { existingIssue },
-      );
-    }
-  }
-
-  const [reportFeePaise, importanceThresholds, poolGoalDefaults, reporterDoc] = await Promise.all([
-    getSetting('reportFeePaise'),
-    getImportanceThresholds(),
-    getPoolGoalDefaults(),
-    User.findById(reporterId).select('role').lean(),
-  ]);
-
-  const issueType = issueData.issueType || 'SOCIAL_EXPLOSION';
-  const importance = issueData.importance || 'MEDIUM';
-  const fundingGoalPaise = issueType === 'POOL_FUNDS'
-    ? (issueData.fundingGoalPaise > 0 ? issueData.fundingGoalPaise : (poolGoalDefaults[importance] ?? 250000))
-    : 0;
-  const thresholdTarget = issueType === 'POOL_FUNDS'
-    ? fundingGoalPaise
-    : (importanceThresholds[importance] ?? 50);
-  const resolvedLanguage =
-    hasDevanagari(issueData.title) || requestedLang === 'hi' || explicitLang === 'hi' ? 'hi' : 'en';
-  const actorRole = normalizeRole(reporterDoc?.role || 'CONSUMER');
-
-  let created;
-  const session = await mongoose.startSession();
+  let result;
   try {
-    await session.withTransaction(async () => {
-      const [issue] = await Issue.create(
-        [
-          {
-            ...issueData,
-            issueLang: resolvedLanguage,
-            issueType,
-            importance,
-            thresholdTarget,
-            fundingGoalPaise,
-            location: { type: 'Point', coordinates: issueData.location.coordinates, ...pickAddress(issueData.location) },
-            reporterId,
-            status: 'ACTIVE',
-            tier: 0,
-            fundPaise: reportFeePaise,
-            supporterCount: 1,
-          },
-        ],
-        { session },
-      );
-
-      await chargeWallet({
-        userId: reporterId,
-        type: 'REPORT_FEE',
-        amountPaise: -reportFeePaise,
-        issueId: issue._id,
-        idempotencyKey,
-        session,
-      });
-
-      await IssueSupport.create(
-        [{ issueId: issue._id, userId: reporterId, amountPaise: reportFeePaise, isReporter: true }],
-        { session },
-      );
-
-      await IssueUpdate.create(
-        [
-          {
-            issueId: issue._id,
-            fromStatus: null,
-            toStatus: 'ACTIVE',
-            actorId: reporterId,
-            actorRole,
-            note: '',
-          },
-        ],
-        { session },
-      );
-
-      created = issue;
+    result = await mongoose.connection.transaction(async (session) => {
+      if (!force) {
+        await checkNearby({ category: fields.category, coordinates, radiusM, days, reporterId, session, keys });
+      }
+      const [issue] = await Issue.create([{
+        ...fields, reporterId, outreachDemo: Boolean(demo || env.nodeEnv === 'preview'), supporterCount: 1, thresholdTarget: thresholds[fields.importance],
+        issueLang: hasDevanagari(fields.title) || language === 'hi' || issueLang === 'hi' ? 'hi' : 'en',
+        location: { type: 'Point', coordinates, ...pickAddress(fields.location) },
+      }], { session });
+      await IssueSupport.create([{
+        issueId: issue._id, userId: reporterId, amountPaise: 0, isReporter: true, requestKey, requestHash,
+      }], { session });
+      await IssueUpdate.create([{
+        issueId: issue._id, fromStatus: null, toStatus: 'ACTIVE',
+        actorId: reporterId, actorRole: normalizeRole(reporter.role),
+      }], { session });
+      const claimed = await claimSupportTarget(issue, session);
+      return { issue: (claimed || issue).toObject(), claimed: !!claimed };
     });
   } catch (error) {
-    if (error?.code === 11000) {
-      const winner = await WalletTxn.findOne({ idempotencyKey });
-      if (winner?.issueId) {
-        const issue = await Issue.findById(winner.issueId);
-        if (issue) return { issue: issue.toObject(), idempotent: true };
-      }
+    if (error.code === 11000 || error.code === 'DUPLICATE_FOUND') {
+      const winner = await replayReport(requestKey, reporterId, requestHash);
+      if (winner) return winner;
     }
     throw error;
-  } finally {
-    await session.endSession();
   }
-
-  // Demo/low thresholds can be met at report time. Failure-isolated.
-  try {
-    await checkTiers(created._id);
-  } catch (error) {
-    console.error('[tiers] check failed after report:', error.message);
-  }
-
-  return { issue: created.toObject(), idempotent: false };
+  if (result.claimed) void processCampaign(result.issue._id);
+  return { issue: result.issue, idempotent: false };
 }
 
 function pickAddress(location) {
@@ -280,151 +185,59 @@ function pickAddress(location) {
   };
 }
 
-/**
- * Support a Social Explosion issue (+1 support) OR contribute funds to a Pool
- * Funds issue. Atomic wallet debit + IssueSupport upsert + conditional counter update.
- */
-export async function supportIssue({ issueId, userId, idempotencyKey, amountPaise: requestedAmount }) {
-  const supportFeePaise = await getSetting('supportFeePaise');
-
-  const replayResult = async () => {
-    const txn = await WalletTxn.findOne({ idempotencyKey }).lean();
-    if (!txn) return null;
-    const sameRequest =
-      ['SUPPORT_FEE', 'POOL_CONTRIBUTION'].includes(txn.type) &&
-      String(txn.userId) === String(userId) &&
-      String(txn.issueId ?? '') === String(issueId);
-    if (!sameRequest) {
-      throw new ApiError(
-        'This idempotencyKey was already used for a different request.',
-        409,
-        'IDEMPOTENCY_KEY_CONFLICT',
-      );
-    }
-    const [support, issue, wallet] = await Promise.all([
-      IssueSupport.findOne({ issueId, userId }).lean(),
-      Issue.findById(issueId).select('fundPaise supporterCount explosionTriggered thresholdTarget fundingGoalPaise').lean(),
-      Wallet.findOne({ userId }).lean(),
-    ]);
-    return {
-      support,
-      issue: {
-        fundPaise: issue?.fundPaise ?? 0,
-        supporterCount: issue?.supporterCount ?? 0,
-        explosionTriggered: !!issue?.explosionTriggered,
-      },
-      wallet: { balancePaise: wallet?.balancePaise ?? 0 },
-      idempotent: true,
-    };
+function supportResult(issue, support, claimed, idempotent) {
+  return {
+    support: { isReporter: support.isReporter, amountPaise: support.amountPaise, createdAt: support.createdAt },
+    issue: { supporterCount: issue.supporterCount, explosionTriggered: !!issue.explosionTriggered },
+    idempotent, tierUnlocked: claimed ? [1] : [], explosionTriggered: !!claimed,
   };
+}
 
-  // Fast path: this key was already processed (or belongs to someone else).
-  const alreadyProcessed = await replayResult();
-  if (alreadyProcessed) return alreadyProcessed;
+async function replaySupport(requestKey, userId, issueId) {
+  const row = await IssueSupport.findOne({ requestKey }).lean();
+  if (!row) return null;
+  if (row.isReporter || String(row.userId) !== String(userId) || String(row.issueId) !== String(issueId)) throw keyConflict();
+  const issue = await Issue.findById(issueId).select('supporterCount explosionTriggered').lean();
+  if (!issue) throw keyConflict();
+  return supportResult(issue, row, false, true);
+}
 
+// One account gets one vote, including the reporter. No ledger or
+// wallet is involved. The vote, counter, and threshold claim commit together.
+export async function supportIssue({ issueId, userId, idempotencyKey: requestKey }) {
+  const replay = await replaySupport(requestKey, userId, issueId);
+  if (replay) return replay;
   let result;
-  const session = await mongoose.startSession();
   try {
-    await session.withTransaction(async () => {
-      const issue = await Issue.findById(issueId).session(session);
+    result = await mongoose.connection.transaction(async (session) => {
+      const issue = await Issue.findOneAndUpdate({
+        _id: issueId, status: { $in: SUPPORTABLE_STATUSES }, issueType: { $ne: 'POOL_FUNDS' },
+        reporterId: { $ne: userId },
+      }, { $inc: { supporterCount: 1 } }, { session, returnDocument: 'after' });
       if (!issue) {
-        throw new ApiError('Issue not found.', 404, 'ISSUE_NOT_FOUND');
+        const current = await Issue.findById(issueId).select('status reporterId').session(session);
+        if (!current) throw new ApiError('Issue not found.', 404, 'ISSUE_NOT_FOUND');
+        if (SUPPORTABLE_STATUSES.includes(current.status) && String(current.reporterId) === String(userId)) {
+          throw new ApiError('Your report already counts as support.', 409, 'ALREADY_SUPPORTED');
+        }
+        throw new ApiError('This report cannot be supported.', 409, 'ISSUE_NOT_SUPPORTABLE');
       }
-      if (!SUPPORTABLE_STATUSES.includes(issue.status)) {
-        throw new ApiError(
-          `Issues with status ${issue.status} cannot be supported.`,
-          409,
-          'ISSUE_NOT_SUPPORTABLE',
-        );
-      }
-
-      const isPool = issue.issueType === 'POOL_FUNDS';
-      const chargeAmount = isPool && Number.isInteger(requestedAmount) && requestedAmount >= 100
-        ? requestedAmount
-        : supportFeePaise;
-      const txnType = isPool ? 'POOL_CONTRIBUTION' : 'SUPPORT_FEE';
-
-      const existing = await IssueSupport.findOne({ issueId, userId }).session(session);
-      if (existing && !isPool) {
-        throw new ApiError('You have already supported this issue.', 409, 'ALREADY_SUPPORTED');
-      }
-
-      const { wallet } = await chargeWallet({
-        userId,
-        type: txnType,
-        amountPaise: -chargeAmount,
-        issueId,
-        idempotencyKey,
-        session,
-      });
-
-      let support;
-      if (existing && isPool) {
-        support = await IssueSupport.findOneAndUpdate(
-          { _id: existing._id },
-          { $inc: { amountPaise: chargeAmount } },
-          { returnDocument: 'after', session },
-        );
-      } else {
-        [support] = await IssueSupport.create(
-          [{ issueId, userId, amountPaise: chargeAmount, isReporter: false }],
-          { session },
-        );
-      }
-
-      const incFields = existing
-        ? { fundPaise: chargeAmount }
-        : { fundPaise: chargeAmount, supporterCount: 1 };
-
-      const updated = await Issue.findOneAndUpdate(
-        { _id: issueId, status: issue.status },
-        { $inc: incFields },
-        { returnDocument: 'after', session },
-      );
-      if (!updated) {
-        throw new ApiError(
-          'Issue status changed concurrently. Please refresh.',
-          409,
-          'ISSUE_NOT_SUPPORTABLE',
-        );
-      }
-
-      result = {
-        support,
-        issue: { fundPaise: updated.fundPaise, supporterCount: updated.supporterCount },
-        wallet: { balancePaise: wallet.balancePaise },
-        idempotent: false,
-      };
+      const [support] = await IssueSupport.create([{
+        issueId, userId, requestKey, amountPaise: 0, isReporter: false,
+      }], { session });
+      const claimed = await claimSupportTarget(issue, session);
+      return supportResult(claimed || issue, support, claimed, false);
     });
   } catch (error) {
-    if (error?.code === 11000) {
-      const raced = await replayResult();
-      if (raced) return raced;
-      const support = await IssueSupport.findOne({ issueId, userId }).lean();
-      if (support) {
-        throw new ApiError('You have already supported this issue.', 409, 'ALREADY_SUPPORTED');
-      }
-    }
-    if (error instanceof ApiError && error.code === 'ALREADY_SUPPORTED') {
-      const raced = await replayResult();
-      if (raced) return raced;
+    if (error.code === 11000) {
+      const winner = await replaySupport(requestKey, userId, issueId);
+      if (winner) return winner;
+      throw new ApiError('You already supported this report.', 409, 'ALREADY_SUPPORTED');
     }
     throw error;
-  } finally {
-    await session.endSession();
   }
-
-  let tierUnlocked = [];
-  let explosionTriggered = false;
-  try {
-    const check = await checkTiers(issueId);
-    tierUnlocked = check.claimedTiers;
-    explosionTriggered = check.explosionClaimed;
-  } catch (error) {
-    console.error('[tiers] check failed after support:', error.message);
-  }
-
-  return { ...result, tierUnlocked, explosionTriggered };
+  if (result.explosionTriggered) void processCampaign(issueId);
+  return result;
 }
 
 function escRegex(s) {
@@ -500,10 +313,10 @@ export async function listIssues(query) {
 
   const [issues, total] = await Promise.all([
     Issue.find(filter)
-      .sort(sortMap[sort] ?? sortMap.latest)
+      .sort({ ...(sortMap[sort] ?? sortMap.latest), _id: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
-      .populate('reporterId', 'name')
+      .select('-reporterId -fundUtilization -reachBySource -__v')
       .lean(),
     Issue.countDocuments(filter),
   ]);
@@ -536,7 +349,7 @@ export async function getIssuesMap({ west, south, east, north, category, status,
     if (west < -180 || east > 180 || south < -90 || north > 90 || west >= east || south >= north) {
       throw new ApiError('Invalid bbox ranges.', 400, 'BBOX_INVALID');
     }
-    if (east - west > 5 || north - south > 5) {
+    if (east - west > 40 || north - south > 40) {
       throw new ApiError('Bounding box too large — zoom in.', 400, 'BBOX_TOO_LARGE');
     }
   }
@@ -546,7 +359,8 @@ export async function getIssuesMap({ west, south, east, north, category, status,
     : ['ACTIVE', 'ACKNOWLEDGED', 'IN_PROGRESS'];
   const filter = { status: { $in: statuses.length ? statuses : ['ACTIVE', 'ACKNOWLEDGED', 'IN_PROGRESS'] } };
   if (category) filter.category = category;
-  if (Number(minTier) > 0) filter.tier = { $gte: Number(minTier) };
+  if (Number(minTier) > 0) filter.explosionTriggered = true;
+  if (Number(minTier) > 1) filter.tier = { $gte: Number(minTier) };
   const langClause = lang ? buildIssueLanguageFilter(lang) : null;
   if (langClause) filter.$and = [langClause];
   if (hasBbox) {
@@ -562,7 +376,7 @@ export async function getIssuesMap({ west, south, east, north, category, status,
 
   const cappedLimit = Math.min(Number(limit) || 200, 300);
   const docs = await Issue.find(filter)
-    .sort({ tier: -1, fundPaise: -1 })
+    .sort({ tier: -1, supporterCount: -1, _id: -1 })
     .limit(cappedLimit + 1)
     .select('_id title titleHi category issueType status tier explosionTriggered fundPaise supporterCount location.coordinates location.city location.cityHi photos')
     .lean();
@@ -605,7 +419,7 @@ export async function getIssueDetail(issueId, viewer) {
 
   const [updates, viewerSupport] = await Promise.all([
     IssueUpdate.find({ issueId })
-      .sort({ createdAt: 1 })
+      .sort({ createdAt: 1, _id: 1 })
       .populate('actorId', 'name')
       .populate('authorityId', 'nameEn')
       .lean(),
@@ -620,7 +434,14 @@ export async function getIssueDetail(issueId, viewer) {
   const windowDays = await getSetting('autoCloseDays');
   const escalation = await getEscalationSummary(issueId);
   const isPool = issue.issueType === 'POOL_FUNDS';
-  const canSupport = !!viewer && SUPPORTABLE_STATUSES.includes(issue.status) && (isPool || !viewerSupport);
+  const canSupport = !!viewer && !isPool && !viewerSupport && SUPPORTABLE_STATUSES.includes(issue.status);
+  if (!isAdmin) {
+    if (issue.reporterId) issue.reporterId = { name: toDisplayName(issue.reporterId.name) };
+    for (const row of updates) {
+      if (row.actorId) row.actorId = { name: toDisplayName(row.actorId.name) };
+      delete row.idempotencyKey;
+    }
+  }
   return {
     issue,
     updates,
@@ -630,7 +451,7 @@ export async function getIssueDetail(issueId, viewer) {
       isReporter: viewer ? reporterId === String(viewer.userId) : false,
       isAdmin,
       hasSupported: !!viewerSupport,
-      myContributionPaise: viewerSupport?.amountPaise ?? 0,
+      autoCloseDays: windowDays,
       canSupport,
       canReopen:
         issue.status === 'RESOLVED' &&
@@ -651,7 +472,7 @@ export async function getIssueDetail(issueId, viewer) {
  * @param {{ userId: string, role: string }} actor
  * @param {string} note
  */
-export async function transitionIssue(issueId, newStatus, actor, note = '') {
+export async function transitionIssue(issueId, newStatus, actor, note = '', resolution = null) {
   const windowDays = await getSetting('autoCloseDays');
   const session = await mongoose.startSession();
   let result;
@@ -665,12 +486,21 @@ export async function transitionIssue(issueId, newStatus, actor, note = '') {
       }
 
       validateTransition(issue, newStatus, actor, windowDays);
+      note = note.trim();
+      if (newStatus === 'REJECTED' && note.length < 10) {
+        throw new ApiError('Explain the rejection in at least 10 characters.', 400, 'VALIDATION_ERROR');
+      }
+      assertNoContactInfo({ note });
 
       const set = { status: newStatus };
-      if (newStatus === 'RESOLVED') set.resolvedAt = new Date();
+      if (issue.explosionTriggered && ['ACKNOWLEDGED', 'IN_PROGRESS'].includes(newStatus)) set.campaignDueAt = new Date();
+      if (newStatus === 'RESOLVED') {
+        set.resolvedAt = new Date();
+        if (resolution) set.resolution = { ...resolution, resolvedAt: set.resolvedAt };
+      }
       if (newStatus === 'REJECTED') {
         // Spam rejection refunds every contribution atomically and zeroes the fund.
-        const supports = await IssueSupport.find({ issueId }).session(session);
+        const supports = await IssueSupport.find({ issueId, amountPaise: { $gt: 0 } }).session(session);
         for (const support of supports) {
           await chargeWallet({
             userId: support.userId,
@@ -693,8 +523,8 @@ export async function transitionIssue(issueId, newStatus, actor, note = '') {
       // both win.
       const updated = await Issue.findOneAndUpdate(
         { _id: issueId, status: issue.status },
-        { $set: set },
-        { returnDocument: 'after', session },
+        { $set: set, ...(newStatus === 'ACTIVE' ? { $unset: { resolution: 1, resolvedAt: 1 } } : {}) },
+        { returnDocument: 'after', session, runValidators: true },
       );
       if (!updated) {
         throw new ApiError('Issue status changed concurrently. Please refresh.', 409, 'INVALID_TRANSITION');
@@ -704,6 +534,7 @@ export async function transitionIssue(issueId, newStatus, actor, note = '') {
         [
           {
             issueId,
+            kind: resolution ? 'RESOLUTION_RECORDED' : 'STATUS',
             fromStatus: issue.status,
             toStatus: newStatus,
             actorId: actor.userId,
@@ -713,6 +544,12 @@ export async function transitionIssue(issueId, newStatus, actor, note = '') {
         ],
         { session },
       );
+      if (actor.role === 'ADMIN') {
+        await writeAudit({
+          actor, action: 'ISSUE_TRANSITION', entity: 'issue', entityId: issueId,
+          before: snapshot('issue', issue), after: snapshot('issue', updated), session,
+        });
+      }
       fromStatus = issue.status;
       timelineRowId = timelineRow._id;
 
@@ -722,6 +559,9 @@ export async function transitionIssue(issueId, newStatus, actor, note = '') {
     await session.endSession();
   }
 
+  if (result?.explosionTriggered && ['ACKNOWLEDGED', 'IN_PROGRESS'].includes(result.status)) {
+    void processCampaign(issueId);
+  }
   // Best-effort remote deletes AFTER commit — never block refunds.
   if (result?.status === 'REJECTED') {
     void removeIssuePostsRemote(issueId).catch((error) => {
@@ -743,6 +583,13 @@ async function notifyTransition(issueId, issue, newStatus, fromStatus, actor, no
   const title = String(issue.title ?? '').slice(0, 120);
   if (newStatus === 'REJECTED') {
     const refunds = await WalletTxn.find({ issueId, type: 'REFUND' }).lean();
+    if (!refunds.length) {
+      return notifyUsers({
+        userIds: [issue.reporterId, ...supporterIds], type: 'ISSUE_REJECTED',
+        payload: { issueId: String(issueId), title, note: String(note ?? '').slice(0, 200) },
+        dedupeKey: `rejected:${issueId}`,
+      });
+    }
     const byUser = new Map(refunds.map((r) => [String(r.userId), r.amountPaise]));
     const payers = [...new Set([String(issue.reporterId), ...supporterIds.map(String)])];
     for (const uid of payers) {
@@ -865,7 +712,7 @@ export async function listMyIssues(userId, { page = 1, limit = 20 } = {}) {
   const filter = { reporterId: userId };
   const [issues, total] = await Promise.all([
     Issue.find(filter)
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
       .select('title titleHi issueLang category issueType importance thresholdTarget fundingGoalPaise explosionTriggered status fundPaise supporterCount location resolution photos createdAt')
@@ -880,14 +727,14 @@ export async function listMyIssues(userId, { page = 1, limit = 20 } = {}) {
 }
 
 /**
- * Issues I supported (including my own reports), newest first, strictly
+ * Issues I supported (excluding my own reports), newest first, strictly
  * scoped to the logged-in user.
  */
 export async function listMySupported(userId, { page = 1, limit = 20 } = {}) {
-  const filter = { userId };
+  const filter = { userId, isReporter: { $ne: true } };
   const [supports, total] = await Promise.all([
     IssueSupport.find(filter)
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
       .populate({
@@ -911,130 +758,28 @@ export async function listMySupported(userId, { page = 1, limit = 20 } = {}) {
   };
 }
 
-/**
- * Public metadata for the report wizard & filters: categories, dynamic
- * importance thresholds, pool goals, Indian States + UTs, fees.
- */
 export async function getIssueMeta() {
-  const [reportFeePaise, supportFeePaise, thresholds, importanceThresholds, poolGoalDefaults, disabled] = await Promise.all([
-    getSetting('reportFeePaise'),
-    getSetting('supportFeePaise'),
-    getEffectiveTierThresholds(),
-    getImportanceThresholds(),
-    getPoolGoalDefaults(),
-    getSetting('disabledIssueCategories'),
+  const [importanceThresholds, disabled, autoCloseDays] = await Promise.all([
+    getImportanceThresholds(), getSetting('disabledIssueCategories'), getSetting('autoCloseDays'),
   ]);
-  const disabledSet = new Set(disabled ?? []);
   return {
-    categories: ISSUE_CATEGORIES.filter((c) => !disabledSet.has(c)),
-    issueTypes: ['SOCIAL_EXPLOSION', 'POOL_FUNDS'],
-    importanceLevels: ['SMALL', 'MEDIUM', 'LARGE'],
-    reportFeePaise,
-    supportFeePaise,
-    thresholds,
-    importanceThresholds,
-    poolGoalDefaults,
+    categories: ISSUE_CATEGORIES.filter((c) => !disabled.includes(c)),
+    issueTypes: ['SOCIAL_EXPLOSION'], importanceLevels: ['SMALL', 'MEDIUM', 'LARGE'],
+    reportFeePaise: 0, supportFeePaise: 0, importanceThresholds, autoCloseDays,
     states: INDIA_STATES_AND_UTS,
-    maxPhotos: 3,
+    aiAvailable: Boolean(env.geminiApiKey && env.geminiModel),
+    maxPhotos: env.cloudinaryCloudName && env.cloudinaryApiKey && env.cloudinaryApiSecret ? 3 : 0,
   };
 }
 
-/**
- * Record who solved an issue (Government dept, NGO, or Private organization),
- * resolution details, impact summary, and partner recognition/promotion.
- */
+// Record the solver and the status change in a single transaction, with
+// exactly one public timeline entry. Only moderators can endorse a partner.
 export async function recordResolution({ issueId, actor, data }) {
-  const issue = await Issue.findById(issueId);
-  if (!issue) throw new ApiError('Issue not found.', 404, 'ISSUE_NOT_FOUND');
-  if (issue.status === 'REJECTED' || issue.status === 'CLOSED') {
-    throw new ApiError('Cannot update resolution on a closed or rejected issue.', 409, 'INVALID_TRANSITION');
-  }
-
-  const isAdmin = actor.role === 'ADMIN';
-  const isReporter = String(issue.reporterId) === String(actor.userId);
-  if (!isAdmin && !isReporter) {
-    throw new ApiError('Only the reporter or an admin can record resolution details.', 403, 'FORBIDDEN');
-  }
-
-  const now = new Date();
-  const resolutionPayload = {
-    solverType: data.solverType,
-    organizationName: data.organizationName,
-    ...(data.organizationNameHi ? { organizationNameHi: data.organizationNameHi } : {}),
-    departmentOrLead: data.departmentOrLead ?? '',
-    ...(data.departmentOrLeadHi ? { departmentOrLeadHi: data.departmentOrLeadHi } : {}),
-    resolutionDetails: data.resolutionDetails,
-    ...(data.resolutionDetailsHi ? { resolutionDetailsHi: data.resolutionDetailsHi } : {}),
-    impactSummary: data.impactSummary ?? '',
-    ...(data.impactSummaryHi ? { impactSummaryHi: data.impactSummaryHi } : {}),
-    resolvedAt: now,
-    promotion: {
-      enabled: data.promotion?.enabled ?? (data.solverType === 'NGO' || data.solverType === 'PRIVATE_ORG'),
-      tagline: data.promotion?.tagline ?? '',
-      badgeText: data.promotion?.badgeText ?? '',
-      websiteUrl: data.promotion?.websiteUrl ?? '',
-    },
-  };
-
-  if (['ACTIVE', 'ACKNOWLEDGED', 'IN_PROGRESS'].includes(issue.status)) {
-    await transitionIssue(issueId, 'RESOLVED', actor, `${data.organizationName}: ${data.resolutionDetails.slice(0, 200)}`);
-  }
-
-  const updated = await Issue.findByIdAndUpdate(
-    issueId,
-    { $set: { resolution: resolutionPayload, resolvedAt: issue.resolvedAt ?? now } },
-    { returnDocument: 'after' },
-  ).lean();
-
-  await IssueUpdate.create({
-    issueId,
-    kind: 'RESOLUTION_RECORDED',
-    fromStatus: issue.status,
-    toStatus: updated.status,
-    actorId: actor.userId,
-    actorRole: normalizeRole(actor.role),
-    note: `${data.organizationName} (${data.solverType}): ${data.resolutionDetails.slice(0, 240)}`,
-  });
-
-  return updated;
-}
-
-/**
- * Add an itemized fund utilization entry and optional responsible party on a POOL_FUNDS issue.
- */
-export async function addFundUtilization({ issueId, actor, data }) {
-  const issue = await Issue.findById(issueId);
-  if (!issue) throw new ApiError('Issue not found.', 404, 'ISSUE_NOT_FOUND');
-  const isAdmin = actor.role === 'ADMIN';
-  const isReporter = String(issue.reporterId) === String(actor.userId);
-  if (!isAdmin && !isReporter) {
-    throw new ApiError('Forbidden.', 403, 'FORBIDDEN');
-  }
-
-  const update = {
-    $push: { fundUtilization: { item: data.item, amountPaise: data.amountPaise, note: data.note ?? '', addedAt: new Date() } },
-  };
-  if (data.responsibleParty) {
-    update.$set = {
-      responsibleParty: {
-        type: data.responsibleParty.type ?? issue.responsibleParty?.type ?? 'NGO',
-        name: data.responsibleParty.name ?? issue.responsibleParty?.name ?? '',
-        contactRole: data.responsibleParty.contactRole ?? issue.responsibleParty?.contactRole ?? '',
-        note: data.responsibleParty.note ?? issue.responsibleParty?.note ?? '',
-      },
-    };
-  }
-
-  const updated = await Issue.findByIdAndUpdate(issueId, update, { returnDocument: 'after' }).lean();
-  await IssueUpdate.create({
-    issueId,
-    kind: 'FUND_UTILIZATION',
-    amountPaise: data.amountPaise,
-    actorId: actor.userId,
-    actorRole: normalizeRole(actor.role),
-    note: `${data.item}: ₹${(data.amountPaise / 100).toFixed(0)}`,
-  });
-  return updated;
+  const { promotion, ...details } = data;
+  return transitionIssue(issueId, 'RESOLVED', actor,
+    `${data.organizationName}: ${data.resolutionDetails.slice(0, 240)}`, {
+      ...details, promotion: actor.role === 'ADMIN' && promotion ? promotion : { enabled: false },
+    });
 }
 
 /**
@@ -1177,7 +922,7 @@ export async function getPartnerRecognitions({ lang } = {}) {
     status: { $in: ['RESOLVED', 'CLOSED'] },
     'resolution.organizationName': { $exists: true, $ne: '' },
   })
-    .sort({ resolvedAt: -1 })
+    .sort({ resolvedAt: -1, _id: -1 }).limit(500)
     .select('title titleHi category issueType location resolution fundPaise supporterCount resolvedAt')
     .lean();
 

@@ -6,6 +6,7 @@ import { ApiError } from './apiResponse.js';
 const CONTACT_PATTERNS = [
   /(?:\+?91[\s-]?)?[6-9](?:[\s-]?\d){9}/,
   /\d(?:[\s-]?\d){9,}/,
+  /[\w.+-]+@[\w.-]+\.[a-z]{2,}/i,
   /https?:\/\//i,
   /\bwww\./i,
 ];
@@ -25,7 +26,7 @@ export function assertNoContactInfo(fields) {
     const normalised = normaliseForContactCheck(value);
     if (CONTACT_PATTERNS.some((re) => re.test(normalised))) {
       throw new ApiError(
-        'Phone numbers and links are not allowed in profile text — use the dedicated phone field.',
+        'Remove phone numbers, email addresses and links from public text.',
         400,
         'CONTACT_IN_TEXT',
       );

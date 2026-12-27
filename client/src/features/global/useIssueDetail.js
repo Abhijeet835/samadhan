@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { useAuth } from '@/context/AuthContext';
 import api from '@/lib/api';
 
-const POLL_MS = 10_000;
+const POLL_MS = 60_000;
 
 export function useIssueDetail(issueId) {
+  const { user, loading: authLoading } = useAuth();
+  const request = useRef(null);
   const { t } = useTranslation();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -13,30 +16,39 @@ export function useIssueDetail(issueId) {
 
   const load = useCallback(
     async ({ silent = false } = {}) => {
+      if (authLoading || (silent && request.current)) return;
+      request.current?.abort();
+      const controller = new AbortController();
+      request.current = controller;
       if (!silent) {
         setLoading(true);
         setError(null);
       }
       try {
-        const response = await api.get(`/issues/${issueId}`);
+        const response = await api.get(`/issues/${issueId}`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
         setData(response.data);
         if (!silent) setError(null);
       } catch (err) {
-        if (silent) return; // keep showing the last good data while polling
+        if (controller.signal.aborted || (silent && err.response?.status !== 404)) return;
         const code = err.response?.data?.error?.code;
         setError(code === 'ISSUE_NOT_FOUND' ? t('issues.errors.notFound') : t('issues.errors.loadFailed'));
       } finally {
-        if (!silent) setLoading(false);
+        if (request.current === controller) {
+          request.current = null;
+          if (!silent) setLoading(false);
+        }
       }
     },
-    [issueId, t],
+    [issueId, t, user?._id, authLoading],
   );
 
   useEffect(() => {
     load();
+    return () => { request.current?.abort(); request.current = null; };
   }, [load]);
 
-  // Live updates: poll every 10 s, pause while the tab is hidden, refresh
+  // Live updates: poll once a minute, pause while the tab is hidden, refresh
   // immediately when it becomes visible again. No websockets in this stack.
   useEffect(() => {
     const id = setInterval(() => {
@@ -68,30 +80,15 @@ export function useIssueDetail(issueId) {
     }
   }
 
-  /** Apply a support response instantly: fund, count and viewer flags. */
-  function applySupport(result, amountPaise = 0) {
-    setData((prev) =>
-      prev
-        ? {
-            ...prev,
-            issue: {
-              ...prev.issue,
-              fundPaise: result.issue.fundPaise,
-              supporterCount: result.issue.supporterCount,
-              explosionTriggered: prev.issue.explosionTriggered || !!result.explosionTriggered,
-            },
-            viewer: {
-              ...prev.viewer,
-              hasSupported: true,
-              myContributionPaise: (prev.viewer.myContributionPaise ?? 0) + amountPaise,
-              canSupport:
-                prev.issue.issueType === 'POOL_FUNDS'
-                  ? ['ACTIVE', 'ACKNOWLEDGED', 'IN_PROGRESS'].includes(prev.issue.status)
-                  : false,
-            },
-          }
-        : prev,
-    );
+  function applySupport(result) {
+    request.current?.abort();
+    request.current = null;
+    setData(prev => prev && ({
+      ...prev,
+      issue: { ...prev.issue, ...result.issue },
+      viewer: { ...prev.viewer, hasSupported: true, canSupport: false },
+    }));
+    load({ silent: true });
   }
 
   return { data, loading, error, transition, reload: load, applySupport };

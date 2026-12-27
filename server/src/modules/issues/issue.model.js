@@ -195,6 +195,9 @@ const issueSchema = new mongoose.Schema(
       index: true,
     },
     explosionTriggeredAt: Date,
+    outreachDemo: { type: Boolean, default: false },
+    campaignPreparedAt: { type: Date, select: false },
+    campaignDueAt: { type: Date, select: false },
     photos: {
       type: [String],
       default: [],
@@ -270,6 +273,7 @@ const issueSchema = new mongoose.Schema(
     resolvedAt: Date,
     rejectedReason: String,
     platformCreditPaise: { type: Number, default: 0, min: 0 },
+    authorityManuallySet: { type: Boolean, default: false },
     authorityId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Authority',
@@ -328,6 +332,10 @@ const issueSchema = new mongoose.Schema(
 );
 
 issueSchema.index({ location: '2dsphere' });
+issueSchema.index({ campaignDueAt: 1 }, { sparse: true });
+issueSchema.index({ createdAt: -1, _id: -1 });
+issueSchema.index({ reporterId: 1, createdAt: -1, _id: -1 });
+issueSchema.index({ supporterCount: -1, createdAt: -1, _id: -1 });
 issueSchema.index({ category: 1, status: 1, createdAt: -1 });
 issueSchema.index({ 'location.state': 1, 'location.city': 1, status: 1 });
 issueSchema.index({ issueType: 1, importance: 1, status: 1 });

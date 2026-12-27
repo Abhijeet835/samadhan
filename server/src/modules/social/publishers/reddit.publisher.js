@@ -1,188 +1,51 @@
-/**
- * Reddit publisher.
- * Supports either UPLOAD_POST API or native Reddit OAuth.
- * If neither configured → SIMULATED.
- */
-
 import { env } from '../../../config/env.js';
 
 export function isConfigured() {
-  // Check UPLOAD_POST credentials
-  if (env.uploadPostApiKey && env.uploadPostUser) {
-    return true;
-  }
-  
-  // Check Reddit OAuth credentials
-  if (
-    env.redditClientId &&
-    env.redditClientSecret &&
-    env.redditRefreshToken &&
-    env.redditUserAgent
-  ) {
-    return true;
-  }
-  
-  return false;
+  return Boolean(env.redditClientId && env.redditClientSecret && env.redditRefreshToken &&
+    env.redditUserAgent && /^[a-z0-9_]+$/i.test(env.redditSubreddit));
 }
 
-async function publishViaUploadPost(post) {
-  if (!env.uploadPostApiKey || !env.uploadPostUser || !env.redditSubreddit) {
-    throw new Error('UPLOAD_POST not fully configured');
-  }
-  
-  const title = post.titleEn + ' / ' + post.titleHi;
-  const body = post.captionEn + '\n\n---\n\n' + post.captionHi;
-  
-  const payload = {
-    subreddit: env.redditSubreddit,
-    title: title.slice(0, 300),
-    body,
-    username: env.uploadPostUser,
-    ...(post.imageUrl && { image_url: post.imageUrl }),
-  };
-  
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-  
-  try {
-    const response = await fetch('https://api.upload-post.com/v1/reddit/submit', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${env.uploadPostApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    
-    clearTimeout(timer);
-    
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
-      throw new Error(`UPLOAD_POST error: ${errorData.message || response.status}`);
-    }
-    
-    const data = await response.json();
-    
-    if (!data.id || !data.url) {
-      throw new Error('UPLOAD_POST returned no post ID or URL');
-    }
-    
-    return {
-      externalId: data.id,
-      externalUrl: data.url,
-    };
-    
-  } catch (error) {
-    clearTimeout(timer);
-    const sanitized = error.message?.replace(env.uploadPostApiKey || '', '[KEY_REDACTED]') || 'Unknown error';
-    throw new Error(sanitized);
-  }
-}
-
-async function getRedditAccessToken() {
-  const auth = Buffer.from(`${env.redditClientId}:${env.redditClientSecret}`).toString('base64');
-  
-  const response = await fetch('https://www.reddit.com/api/v1/access_token', {
-    method: 'POST',
-    headers: {
-      'Authorization': `Basic ${auth}`,
-      'Content-Type': 'application/x-www-form-urlencoded',
-      'User-Agent': env.redditUserAgent,
-    },
-    body: `grant_type=refresh_token&refresh_token=${env.redditRefreshToken}`,
+async function request(path, values) {
+  if (!isConfigured()) throw new Error('Reddit is not configured');
+  const credentials = Buffer.from(env.redditClientId + ':' + env.redditClientSecret).toString('base64');
+  const base = { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': env.redditUserAgent };
+  const auth = await fetch('https://www.reddit.com/api/v1/access_token', {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
+    headers: { ...base, Authorization: 'Basic ' + credentials },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: env.redditRefreshToken }),
   });
-  
-  if (!response.ok) {
-    throw new Error('Reddit OAuth failed');
-  }
-  
-  const data = await response.json();
-  return data.access_token;
-}
+  if (!auth.ok) throw new Error('Reddit authorization failed');
+  const token = (await auth.json()).access_token;
+  if (!token) throw new Error('Reddit authorization failed');
 
-async function publishViaRedditOAuth(post) {
-  if (!env.redditSubreddit) {
-    throw new Error('Reddit subreddit not configured');
-  }
-  
-  const accessToken = await getRedditAccessToken();
-  
-  const title = post.titleEn + ' / ' + post.titleHi;
-  const body = post.captionEn + '\n\n---\n\n' + post.captionHi;
-  
-  const kind = post.imageUrl ? 'link' : 'self';
-  const payload = {
-    sr: env.redditSubreddit,
-    kind,
-    title: title.slice(0, 300),
-    ...(kind === 'self' ? { text: body } : { url: post.imageUrl }),
-  };
-  
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-  
-  try {
-    const response = await fetch('https://oauth.reddit.com/api/submit', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${accessToken}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent': env.redditUserAgent,
-      },
-      body: new URLSearchParams(payload),
-      signal: controller.signal,
-    });
-    
-    clearTimeout(timer);
-    
-    if (!response.ok) {
-      throw new Error(`Reddit API error: ${response.status}`);
-    }
-    
-    const data = await response.json();
-    
-    if (data.json?.errors?.length) {
-      throw new Error(`Reddit errors: ${JSON.stringify(data.json.errors)}`);
-    }
-    
-    const postId = data.json?.data?.id;
-    const postUrl = data.json?.data?.url;
-    
-    if (!postId) {
-      throw new Error('Reddit returned no post ID');
-    }
-    
-    return {
-      externalId: postId,
-      externalUrl: postUrl || '',
-    };
-    
-  } catch (error) {
-    clearTimeout(timer);
-    const sanitized = error.message
-      ?.replace(env.redditClientSecret || '', '[SECRET_REDACTED]')
-      ?.replace(env.redditRefreshToken || '', '[TOKEN_REDACTED]')
-      || 'Unknown error';
-    throw new Error(sanitized);
-  }
+  const response = await fetch('https://oauth.reddit.com/api/' + path, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+    headers: { ...base, Authorization: 'Bearer ' + token },
+    body: new URLSearchParams({ ...values, api_type: 'json' }),
+  });
+  if (response.status >= 500) throw new TypeError('Reddit delivery not confirmed');
+  if (!response.ok) throw new Error('Reddit declined this request');
+  const result = await response.json();
+  if (result.json?.errors?.length || result.error) throw new Error('Reddit declined this request');
+  return result.json?.data;
 }
 
 export async function publish(post) {
-  if (!isConfigured()) {
-    throw new Error('Reddit not configured');
-  }
-  
-  // Try UPLOAD_POST first if configured
-  if (env.uploadPostApiKey && env.uploadPostUser) {
-    return publishViaUploadPost(post);
-  }
-  
-  // Fall back to native Reddit OAuth
-  return publishViaRedditOAuth(post);
+  const title = [post.titleEn, post.titleHi].filter(Boolean).join(' / ');
+  const data = await request('submit', {
+    sr: env.redditSubreddit, kind: 'self', title: Array.from(title).slice(0, 300).join(''),
+    text: post.captionEn + '\n\n---\n\n' + post.captionHi,
+  });
+  if (!data?.id) throw new TypeError('Reddit delivery not confirmed');
+  return {
+    externalId: data.id,
+    externalUrl: /^https:\/\/(?:www\.)?reddit\.com\//.test(data.url) ? data.url : '',
+  };
 }
 
 export async function remove(post) {
-  // Best effort or no-op
-  return { removed: false, reason: 'Reddit post removal not implemented' };
+  if (!post.externalId || !isConfigured()) return { removed: false };
+  // Reddit requires the full submission name, including the t3_ prefix.
+  await request('del', { id: 't3_' + post.externalId.replace(/^t3_/, '') });
+  return { removed: true };
 }

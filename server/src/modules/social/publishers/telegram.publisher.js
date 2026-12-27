@@ -26,7 +26,6 @@ export async function publish(post) {
   const method = usePhoto ? 'sendPhoto' : 'sendMessage';
   const body = {
     chat_id: env.telegramChatId,
-    parse_mode: 'HTML',
     ...(usePhoto
       ? { photo: post.imageUrl, caption }
       : { text: caption }),
@@ -38,6 +37,7 @@ export async function publish(post) {
   try {
     const response = await fetch(buildTelegramUrl(method), {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       signal: controller.signal,
@@ -45,6 +45,7 @@ export async function publish(post) {
     
     clearTimeout(timer);
     
+    if (response.status >= 500) throw new TypeError('Telegram delivery not confirmed');
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));
       throw new Error(`Telegram API error: ${errorData.description || response.status}`);
@@ -52,8 +53,8 @@ export async function publish(post) {
     
     const data = await response.json();
     
-    if (!data.ok || !data.result) {
-      throw new Error('Telegram returned no result');
+    if (!data.ok || !data.result?.message_id) {
+      throw new TypeError('Telegram returned no result');
     }
     
     const messageId = data.result.message_id;
@@ -74,7 +75,7 @@ export async function publish(post) {
     clearTimeout(timer);
     // Redact bot token from error messages
     const sanitized = error.message?.replace(env.telegramBotToken || '', '[TOKEN_REDACTED]') || 'Unknown error';
-    throw new Error(sanitized);
+    throw Object.assign(new Error(sanitized), { name: error.name });
   }
 }
 
@@ -86,7 +87,9 @@ export async function remove(post) {
   try {
     const response = await fetch(buildTelegramUrl('deleteMessage'), {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(10_000),
       body: JSON.stringify({
         chat_id: env.telegramChatId,
         message_id: Number(post.externalId),

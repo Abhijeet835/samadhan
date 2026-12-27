@@ -1,43 +1,19 @@
 import { useEffect, useState } from 'react';
 import api from '@/lib/api';
 
-/**
- * Loads social campaign posts and reach stats for an issue, re-fetching when
- * `tier` advances and briefly polling if the tier bundle is still generating.
- */
-export function useIssueSocial(issueId, tier = 0) {
-  const [data, setData] = useState(null);
-  const [error, setError] = useState(false);
-
+// Both the public links and the share composer use this single snapshot.
+// Most reports have no published posts. An empty result is final.
+export function useIssueSocial(issueId) {
+  const [snapshot, setSnapshot] = useState(null);
   useEffect(() => {
-    if (!issueId || tier < 1) return undefined;
-    let active = true;
-    let attempts = 0;
-    let timerId;
-
-    async function load() {
-      try {
-        const res = await api.get(`/issues/${issueId}/social`);
-        if (!active) return;
-        setData(res.data);
-        setError(false);
-
-        const hasCurrentTier = res.data.posts?.some((p) => p.tier === tier);
-        if (!hasCurrentTier && attempts < 5) {
-          attempts += 1;
-          timerId = setTimeout(load, 1200);
-        }
-      } catch {
-        if (active) setError(true);
-      }
-    }
-
-    load();
-    return () => {
-      active = false;
-      if (timerId) clearTimeout(timerId);
-    };
-  }, [issueId, tier]);
-
-  return { data, error };
+    if (!issueId) return;
+    const controller = new AbortController();
+    api.get(`/issues/${issueId}/social`, { signal: controller.signal }).then(res => {
+      if (!controller.signal.aborted) setSnapshot({ issueId, data: res.data });
+    }).catch(() => {
+      if (!controller.signal.aborted) setSnapshot({ issueId, data: null });
+    });
+    return () => controller.abort();
+  }, [issueId]);
+  return snapshot?.issueId === issueId ? snapshot.data : null;
 }

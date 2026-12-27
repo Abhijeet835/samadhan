@@ -7,9 +7,7 @@ import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
-import { PLATFORM_STYLES } from './OfficialCampaigns';
 import { ShareCardRender, shareCardPng } from './ShareCard';
-import { useIssueSocial } from './useIssueSocial';
 
 const PLATFORMS = ['X', 'INSTAGRAM', 'FACEBOOK', 'REDDIT', 'WHATSAPP', 'TELEGRAM'];
 
@@ -22,16 +20,13 @@ function intentUrl(platform, { caption, shareUrl, title }) {
     case 'FACEBOOK': return `https://www.facebook.com/sharer/sharer.php?u=${enc(shareUrl)}`;
     case 'REDDIT': return `https://www.reddit.com/submit?url=${enc(shareUrl)}&title=${enc(title)}`;
     case 'WHATSAPP': return `https://wa.me/?text=${enc(caption)}`;
-    case 'TELEGRAM': return `https://t.me/share/url?url=${enc(shareUrl)}&text=${enc(caption)}`;
+    case 'TELEGRAM': return `https://t.me/share/url?url=${enc(shareUrl)}&text=${enc(caption.replace(shareUrl, '').trim())}`;
     default: return null;
   }
 }
 
-/** SECONDARY citizen sharing — the official campaigns above are the proof. */
-export default function HelpSpread({ issue }) {
+export default function HelpSpread({ issue, posts = [] }) {
   const { t, i18n } = useTranslation();
-  const { data } = useIssueSocial(issue._id, issue.tier);
-  const posts = data?.posts ?? [];
   const [platform, setPlatform] = useState('X');
   const [lang, setLang] = useState(i18n.language?.startsWith('hi') ? 'hi' : 'en');
   const [downloading, setDownloading] = useState(false);
@@ -41,9 +36,11 @@ export default function HelpSpread({ issue }) {
     setLang(i18n.language?.startsWith('hi') ? 'hi' : 'en');
   }, [i18n.language]);
 
-  const post = posts.find((p) => p.platform === platform);
-  const caption = post ? (lang === 'hi' ? post.captionHi : post.captionEn) : '';
-  const shareUrl = shareUrlFrom(caption);
+  const post = posts.find(p => p.platform === platform && p.status === 'POSTED');
+  const published = lang === 'hi' ? post?.captionHi : post?.captionEn;
+  const link = window.location.origin + '/issues/' + issue._id;
+  const caption = published || i18n.getFixedT(lang)('share.invitation') + '\n' + link;
+  const shareUrl = shareUrlFrom(caption).replace(/[)\]]+$/, '') || link;
   const charCount = [...caption].length;
 
   const fireClick = () => {
@@ -83,32 +80,29 @@ export default function HelpSpread({ issue }) {
     }
   }
 
-  if (!posts.length) return null;
-
   const intent = intentUrl(platform, { caption, shareUrl, title: post?.titleEn || issue.title });
 
   return (
     <Card>
       <CardContent className="pt-5">
-        <p className="flex items-center gap-2 text-sm font-bold text-slate-900">
-          <Megaphone className="h-4 w-4 text-blue-600" aria-hidden="true" />
+        <p className="flex items-center gap-2 text-base font-bold text-foreground">
+          <Megaphone className="h-4 w-4 text-primary" aria-hidden="true" />
           {t('share.title')}
         </p>
-        <p className="mt-0.5 text-xs text-slate-500">{t('share.subtitle')}</p>
+        <p className="mt-1 text-sm text-muted-foreground">{t('share.subtitle')}</p>
 
         <div className="mt-3 flex flex-wrap gap-1.5">
           {PLATFORMS.map((p) => (
             <button
               key={p}
               type="button"
-              onClick={() => setPlatform(p)}
+              aria-pressed={platform === p} onClick={() => setPlatform(p)}
               className={cn(
-                'rounded-md px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide transition-opacity',
-                PLATFORM_STYLES[p],
-                platform === p ? 'opacity-100 ring-2 ring-blue-400 ring-offset-1' : 'opacity-50 hover:opacity-80',
+                'rounded-full border px-3 py-2 text-xs font-semibold transition-colors',
+                platform === p ? 'border-primary bg-primary text-white' : 'bg-white text-muted-foreground hover:bg-secondary',
               )}
             >
-              {p}
+              {t(`channels.${p}`)}
             </button>
           ))}
         </div>
@@ -119,7 +113,7 @@ export default function HelpSpread({ issue }) {
               <button
                 key={l}
                 type="button"
-                onClick={() => setLang(l)}
+                aria-pressed={lang === l} onClick={() => setLang(l)}
                 className={cn(
                   'rounded-md px-2.5 py-1 text-xs font-semibold',
                   lang === l ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500',
@@ -136,8 +130,8 @@ export default function HelpSpread({ issue }) {
           )}
         </div>
 
-        <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-xs leading-relaxed text-slate-700">
-          {caption || t('common.loading')}
+        <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-3 text-xs leading-relaxed text-slate-700">
+          {caption}
         </pre>
 
         <div className="mt-3 flex flex-wrap gap-2">
@@ -153,12 +147,12 @@ export default function HelpSpread({ issue }) {
           ) : (
             <>
               {intent && (
-                <a href={intent} target="_blank" rel="noopener noreferrer" onClick={fireClick}>
-                  <Button size="sm" className="gap-1.5">
+                <Button asChild size="sm" className="gap-1.5">
+                  <a href={intent} target="_blank" rel="noopener noreferrer" onClick={fireClick}>
                     <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                    {t('share.openShare', { platform })}
-                  </Button>
-                </a>
+                    {t('share.openShare', { platform: t(`channels.${platform}`) })}
+                  </a>
+                </Button>
               )}
               <Button variant="outline" size="sm" className="gap-1.5" onClick={downloadCard} disabled={downloading}>
                 {downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" aria-hidden="true" />}
@@ -168,7 +162,7 @@ export default function HelpSpread({ issue }) {
           )}
         </div>
         {platform === 'INSTAGRAM' && (
-          <p className="mt-2 text-[11px] text-slate-400">{t('share.igHint')}</p>
+          <p className="mt-2 text-xs text-muted-foreground">{t('share.igHint')}</p>
         )}
       </CardContent>
 

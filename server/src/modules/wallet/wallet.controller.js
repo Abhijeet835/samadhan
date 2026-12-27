@@ -14,18 +14,6 @@ export async function getWallet(req, res, next) {
 }
 
 /**
- * POST /api/wallet/topup
- */
-export async function topup(req, res, next) {
-  try {
-    const data = await walletService.topupWallet(req.user.userId, req.body);
-    return sendSuccess(res, data, data.idempotent ? 200 : 201);
-  } catch (error) {
-    return next(error);
-  }
-}
-
-/**
  * GET /api/wallet/txns
  */
 export async function listTxns(req, res, next) {

@@ -2,138 +2,172 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
-import { ArrowLeft, Loader2 } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Flag } from 'lucide-react';
 
 import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
-import { Dialog } from '@/components/ui/dialog';
 import { StatusBadge } from '@/features/global/StatusBadge';
 import TierBadge from '@/features/global/TierBadge';
-import { formatPaise, formatTxnDate } from '@/features/wallet/money';
+import Timeline from '@/features/global/Timeline';
+import TransitionPanel from '@/features/global/TransitionPanel';
+import { formatTxnDate } from '@/features/wallet/money';
+import { pickIssueText } from '@/features/global/localizeIssue';
+import { getErrorMessage } from '@/lib/errors';
+import ReviewBrief from './ReviewBrief';
 
-const inputClass = 'w-full rounded-lg border border-slate-300 px-3 py-2 text-sm';
-
-export default function AdminIssueDetailPage() {
-  const { issueId } = useParams();
+function ModerationPage({ issueId }) {
   const { t, i18n } = useTranslation();
   const [data, setData] = useState(null);
   const [error, setError] = useState(false);
-  const [authorities, setAuthorities] = useState([]);
-  const [busy, setBusy] = useState(false);
-  const [rejectOpen, setRejectOpen] = useState(false);
-  const [rejectNote, setRejectNote] = useState('');
+  const [authorities, setAuthorities] = useState(null);
+  const [assignment, setAssignment] = useState('');
   const [reply, setReply] = useState('');
-  const [creditOpen, setCreditOpen] = useState(false);
-  const [creditRupees, setCreditRupees] = useState('');
-  const [creditReason, setCreditReason] = useState('');
-  const creditKey = useRef(null);
-
+  const [busy, setBusy] = useState(false);
+  const endpoint = '/admin/issues/' + issueId;
+  const request = useRef(null);
   const load = useCallback(async () => {
+    request.current?.abort();
+    const ctl = new AbortController();
+    request.current = ctl;
     setError(false);
     try {
-      const res = await api.get(`/admin/issues/${issueId}`);
+      const res = await api.get(endpoint, { signal: ctl.signal });
+      if (ctl.signal.aborted) return;
       setData(res.data);
-    } catch { setError(true); }
-  }, [issueId]);
+      setAssignment(res.data.authority?._id || '');
+    } catch {
+      if (!ctl.signal.aborted) setError(true);
+    }
+  }, [endpoint]);
 
-  useEffect(() => { load(); api.get('/admin/authorities').then((r) => setAuthorities(r.data.authorities)).catch(() => {}); }, [load]);
+  useEffect(() => {
+    const ctl = new AbortController();
+    load();
+    api.get('/admin/authorities', { signal: ctl.signal }).then(({ data }) => setAuthorities(data.authorities)).catch(() => {});
+    return () => { ctl.abort(); request.current?.abort(); };
+  }, [load]);
 
-  async function act(fn, successKey) {
+  async function act(fn) {
+    if (busy) return { success: false, error: t('common.loading') };
     setBusy(true);
-    try { await fn(); toast.success(t(successKey)); load(); }
-    catch (err) { toast.error(err.response?.data?.error?.message ?? t('admin.actionFailed')); }
-    finally { setBusy(false); }
+    try {
+      await fn();
+      toast.success(t('admin.done'));
+      await load();
+      return { success: true };
+    } catch (err) {
+      const message = getErrorMessage(err, t);
+      toast.error(message);
+      return { success: false, error: message };
+    } finally {
+      setBusy(false);
+    }
   }
 
-  if (error) return <div className="rounded-xl border border-dashed border-slate-300 bg-white py-12 text-center"><p className="text-slate-600">{t('admin.loadFailed')}</p><Button variant="outline" size="sm" className="mt-3" onClick={load}>{t('common.retry')}</Button></div>;
-  if (!data) return <div className="h-96 animate-pulse rounded-xl bg-slate-200" />;
+  if (error) return <div role="alert" className="inline-notice">{t('admin.loadFailed')} <button className="text-link" onClick={load}>{t('common.retry')}</button></div>;
+  if (!data) return <p role="status">{t('common.loading')}</p>;
 
-  const { issue, contributors, timeline, flags, allowedTransitions, authority } = data;
-  const money = (p) => formatPaise(p ?? 0, i18n.language);
-
+  const { flags, timeline, authority, dispatch, social } = data;
+  const issue = pickIssueText(data.issue, i18n.language);
+  const openFlags = flags.filter(f => !f.dismissed);
+  const final = ['CLOSED', 'REJECTED'].includes(issue.status);
+  const name = item => i18n.language === 'hi' && item.nameHi ? item.nameHi : item.nameEn;
   return (
-    <div>
-      <Link to="/admin/issues" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800"><ArrowLeft className="h-4 w-4" />{t('admin.tabs.issues')}</Link>
-      <Card><CardContent className="pt-5">
-        <div className="flex flex-wrap items-center gap-2"><StatusBadge status={issue.status} /><TierBadge explosionTriggered={issue.explosionTriggered} issueType={issue.issueType} /></div>
-        <h1 className="mt-2 text-xl font-bold text-slate-900">{issue.title}</h1>
-        <p className="text-xs text-slate-500">{issue.reporterId?.name} · {issue.reporterId?.email}</p>
-        <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-          <div className="rounded-lg bg-slate-50 p-2"><p className="text-lg font-bold tabular-nums">{money(issue.fundPaise)}</p><p className="text-[11px] text-slate-500">{t('issues.fundLabel')}</p></div>
-          <div className="rounded-lg bg-slate-50 p-2"><p className="text-lg font-bold tabular-nums">{issue.supporterCount}</p><p className="text-[11px] text-slate-500">{t('admin.supporters')}</p></div>
-          <div className="rounded-lg bg-slate-50 p-2"><p className="text-lg font-bold tabular-nums">{money(issue.platformCreditPaise)}</p><p className="text-[11px] text-slate-500">{t('admin.platformCredit')}</p></div>
+    <div className="space-y-4">
+      <Link to="/admin/issues" className="text-link"><ArrowLeft />{t('admin.tabs.issues')}</Link>
+      <section className="quiet-panel">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge status={issue.status} />
+          <TierBadge explosionTriggered={issue.explosionTriggered} />
+          <span className="text-sm text-muted-foreground">{t(`issues.categories.${issue.category}`)}</span>
         </div>
-
-        <div className="mt-4 flex flex-wrap gap-2">
-          {allowedTransitions.filter((s) => s !== 'REJECTED').map((s) => (
-            <Button key={s} size="sm" variant="outline" disabled={busy} onClick={() => act(() => api.post(`/admin/issues/${issueId}/transition`, { status: s }), 'admin.done')}>{t(`issues.statuses.${s}`)}</Button>
-          ))}
-          {allowedTransitions.includes('REJECTED') && <Button size="sm" variant="outline" className="border-red-200 text-red-700" disabled={busy} onClick={() => setRejectOpen(true)}>{t('issues.statuses.REJECTED')}</Button>}
-          <Button size="sm" className="bg-teal-700 hover:bg-teal-800" disabled={busy} onClick={() => { creditKey.current = `credit:${crypto.randomUUID()}`; setCreditOpen(true); }}>{t('admin.addCredit')}</Button>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => act(() => api.post(`/admin/issues/${issueId}/recheck-tiers`), 'admin.done')}>{t('admin.recheckTiers')}</Button>
+        <h1 className="mb-2 mt-4 font-display text-[28px] font-semibold leading-tight tracking-tight">{issue.title}</h1>
+        <p className="text-sm text-muted-foreground">{[issue.location?.address, issue.location?.city, issue.location?.state, formatTxnDate(issue.createdAt, i18n.language)].filter(Boolean).join(' · ')}</p>
+        <p className="my-4 whitespace-pre-line leading-relaxed">{issue.description}</p>
+        {!!issue.photos?.length && <div className="mb-4 flex flex-wrap gap-2">
+          {issue.photos.map((url, index) => <a key={url} href={url} target="_blank" rel="noreferrer">
+            <img alt={t('review.photo', { number: index + 1 })} className="h-24 w-32 rounded-lg object-cover" src={url} />
+          </a>)}
+        </div>}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+          <p className="font-semibold text-primary">{issue.thresholdTarget ? t('review.support', { count: issue.supporterCount, target: issue.thresholdTarget }) : t('issues.supporters', { count: issue.supporterCount })}</p>
+          <Link className="text-link" to={'/issues/' + issueId}>{t('review.open')}<ArrowUpRight /></Link>
         </div>
-      </CardContent></Card>
-
-      <Card className="mt-4"><CardContent className="pt-5">
-        <p className="font-semibold text-slate-900">{t('admin.authority')}</p>
-        <div className="mt-2 flex gap-2">
-          <select className={inputClass} value={authority?._id ?? ''} onChange={(e) => act(() => api.patch(`/admin/issues/${issueId}/authority`, { authorityId: e.target.value || null }), 'admin.done')} disabled={busy}>
-            <option value="">{t('admin.unassigned')}</option>
-            {authorities.map((a) => <option key={a._id} value={a._id}>{a.nameEn}</option>)}
-          </select>
-        </div>
-        <textarea value={reply} onChange={(e) => setReply(e.target.value)} rows={2} placeholder={t('admin.replyPlaceholder')} className={`${inputClass} mt-2`} />
-        <Button size="sm" className="mt-2" disabled={busy || reply.trim().length < 10} onClick={() => act(async () => { await api.post(`/admin/issues/${issueId}/authority-reply`, { message: reply.trim() }); setReply(''); }, 'admin.done')}>{t('admin.recordReply')}</Button>
-        <p className="mt-1 text-[11px] text-slate-400">{t('admin.replyDisclaimer')}</p>
-      </CardContent></Card>
-
+      </section>
+      {!final && <ReviewBrief key={issue.updatedAt + i18n.language + flags.length + openFlags.length} issueId={issueId} />}
       {flags.length > 0 && (
-        <Card className="mt-4"><CardContent className="pt-5">
-          <div className="flex items-center justify-between"><p className="font-semibold text-slate-900">{t('admin.flags')} ({flags.length})</p>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => act(() => api.post(`/admin/issues/${issueId}/flags/dismiss`), 'admin.done')}>{t('admin.dismissFlags')}</Button></div>
-          <ul className="mt-2 space-y-1 text-sm">{flags.map((f) => <li key={f._id} className="rounded-lg bg-slate-50 px-3 py-1.5"><span className="font-semibold">{f.reason}</span> — {f.userId?.name} {f.dismissed && <span className="text-xs text-slate-400">({t('admin.dismissed')})</span>}</li>)}</ul>
-        </CardContent></Card>
-      )}
-
-      <Card className="mt-4"><CardContent className="pt-5">
-        <p className="font-semibold text-slate-900">{t('admin.contributors')} · {contributors.count} · {money(contributors.totalPaise)}</p>
-        <ul className="mt-2 space-y-1 text-sm">{contributors.top.map((c, i) => <li key={i} className="flex justify-between"><span>{c.name}{c.isReporter ? ' ★' : ''}</span><span className="tabular-nums">{money(c.amountPaise)}</span></li>)}</ul>
-      </CardContent></Card>
-
-      <Card className="mt-4"><CardContent className="pt-5">
-        <p className="font-semibold text-slate-900">{t('issues.detail.timelineTitle')}</p>
-        <ul className="mt-2 space-y-2 text-sm">
-          {timeline.map((row) => (
-            <li key={row._id} className="border-l-2 border-slate-200 pl-3">
-              <p className="text-slate-700">
-                {row.kind === 'PLATFORM_CREDIT' ? row.note
-                  : row.kind === 'AUTHORITY_REPLY' ? `${t('admin.replyRecorded')}${row.authorityId?.nameEn ? ` — ${row.authorityId.nameEn}` : ''}: ${row.note}`
-                  : row.kind === 'AUTHORITY_ASSIGNED' ? row.note
-                  : `${row.fromStatus ?? '—'} → ${row.toStatus}`}
-              </p>
-              <p className="text-xs text-slate-400">{row.actorRole} · {formatTxnDate(row.createdAt, i18n.language)}</p>
+        <section className="quiet-panel">
+          <h2 className="flex items-center gap-2 font-bold"><Flag size={17} />{t('admin.flags')}</h2>
+          <ul className="my-3 space-y-2 text-sm">{flags.map(flag => (
+            <li key={flag._id} className="rounded-lg bg-muted p-3">
+              <strong>{t(`issues.flag.reasons.${flag.reason}`)}</strong>
+              {flag.dismissed && <span className="text-muted-foreground"> · {t('admin.dismissed')}</span>}
+              {flag.comment && <p className="mt-1">{flag.comment}</p>}
             </li>
-          ))}
-        </ul>
-      </CardContent></Card>
-
-      <Dialog open={rejectOpen} onClose={() => setRejectOpen(false)} title={t('admin.rejectTitle')}>
-        <p className="text-sm text-slate-600">{t('admin.rejectSummary', { count: contributors.count, amount: money(contributors.totalPaise) })}</p>
-        <textarea value={rejectNote} onChange={(e) => setRejectNote(e.target.value)} rows={3} placeholder={t('admin.rejectReason')} className={`${inputClass} mt-3`} />
-        <Button className="mt-3 w-full bg-red-600 hover:bg-red-700" disabled={busy || rejectNote.trim().length < 10} onClick={() => act(async () => { await api.post(`/admin/issues/${issueId}/transition`, { status: 'REJECTED', note: rejectNote.trim() }); setRejectOpen(false); }, 'admin.done')}>{t('admin.confirmReject')}</Button>
-      </Dialog>
-
-      <Dialog open={creditOpen} onClose={() => setCreditOpen(false)} title={t('admin.addCredit')}>
-        <label className="text-xs font-semibold text-slate-500">{t('admin.amountRupees')}</label>
-        <input type="number" min="1" value={creditRupees} onChange={(e) => setCreditRupees(e.target.value)} className={`${inputClass} mt-1`} />
-        <label className="mt-3 block text-xs font-semibold text-slate-500">{t('admin.reason')}</label>
-        <input value={creditReason} onChange={(e) => setCreditReason(e.target.value)} className={`${inputClass} mt-1`} />
-        <Button className="mt-3 w-full bg-teal-700 hover:bg-teal-800" disabled={busy || !creditRupees || creditReason.trim().length < 5}
-          onClick={() => act(async () => { await api.post(`/admin/issues/${issueId}/credit`, { amountPaise: Math.round(Number(creditRupees) * 100), reason: creditReason.trim(), idempotencyKey: creditKey.current }); setCreditOpen(false); setCreditRupees(''); setCreditReason(''); }, 'admin.done')}>
-          {busy && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}{t('admin.confirmCredit')}
-        </Button>
-      </Dialog>
+          ))}</ul>
+          {openFlags.length > 0 && <><p className="mb-2 text-sm text-muted-foreground">{t('review.resume')}</p>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => act(() => api.post(endpoint + '/flags/dismiss'))}>{t('admin.dismissFlags')}</Button></>}
+        </section>
+      )}
+      <div className="grid items-start gap-4 xl:grid-cols-2">
+        <div className="space-y-4">
+          <TransitionPanel key={issue.status} issue={issue} viewer={{ isAdmin: true }}
+            onTransition={(status, note) => act(() => api.post(endpoint + '/transition', { status, note }))} />
+          <section className="quiet-panel">
+            <h2 className="font-bold">{t('admin.authority')}</h2>
+            <p className="mt-1 text-sm text-muted-foreground">{authority ? name(authority) : t('admin.unassigned')}</p>
+            {!final && (
+              <>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <select className="field-input min-w-0 flex-1 basis-52" value={assignment} disabled={busy || !authorities}
+                    aria-label={t('admin.authority')} onChange={e => setAssignment(e.target.value)}>
+                    <option value="">{t('admin.unassigned')}</option>
+                    {authorities?.filter(a => a.isActive && !a.isFallback).map(a => <option key={a._id} value={a._id}>{name(a)}</option>)}
+                  </select>
+                  <Button variant="outline" disabled={busy || assignment === (authority?._id || '')}
+                    onClick={() => act(() => api.patch(endpoint + '/authority', { authorityId: assignment || null }))}>{t('common.save')}</Button>
+                </div>
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{t('review.routing')}</p>
+                {authority && <div className="mt-5 border-t pt-4">
+                  <label className="form-label">{t('admin.replyPlaceholder')}
+                    <textarea className="field-input mt-2 font-normal" value={reply} rows={3} maxLength={1000} onChange={e => setReply(e.target.value)} />
+                  </label>
+                  <p className="mb-3 text-xs text-muted-foreground">{t('admin.replyDisclaimer')}</p>
+                  <Button size="sm" disabled={busy || reply.trim().length < 10 || assignment !== authority._id} onClick={() => act(async () => {
+                    await api.post(endpoint + '/authority-reply', { message: reply.trim(), authorityId: authority._id });
+                    setReply('');
+                  })}>{t('admin.recordReply')}</Button>
+                </div>}
+              </>
+            )}
+          </section>
+        </div>
+        <div className="space-y-4">
+          <section className="quiet-panel">
+            <h2 className="mb-3 font-bold">{t('review.delivery')}</h2>
+            {dispatch.length + social.length === 0 && <p className="text-sm text-muted-foreground">{t('review.notQueued')}</p>}
+            {[...dispatch, ...social].map(row => (
+              <div key={row._id} className="flex flex-wrap justify-between gap-2 border-b py-2 text-sm last:border-0">
+                <span>{row.platform ? t(`channels.${row.platform}`) : t(`channels.${row.channel}`)}</span>
+                <span className="font-semibold">{t(`delivery.${row.status}`)}</span>
+              </div>
+            ))}
+            <div className="mt-4 flex flex-wrap gap-4">
+              <Link className="text-link" to={'/admin/dispatch?issueId=' + issueId}>{t('review.emailLog')}<ArrowUpRight /></Link>
+              <Link className="text-link" to={'/admin/social?issueId=' + issueId}>{t('admin.tabs.social')}<ArrowUpRight /></Link>
+            </div>
+          </section>
+          <section className="quiet-panel">
+            <h2 className="mb-4 font-bold">{t('issues.detail.timelineTitle')}</h2>
+            <Timeline updates={timeline} />
+          </section>
+        </div>
+      </div>
     </div>
   );
+}
+
+export default function AdminIssueDetailPage() {
+  const { issueId } = useParams();
+  return <ModerationPage key={issueId} issueId={issueId} />;
 }

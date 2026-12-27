@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import { Building2, Eye, Inbox, Loader2, Plus, RefreshCw, Send } from 'lucide-react';
 
+import { ISSUE_CATEGORIES, normalizeCategoryKey } from '@/features/global/constants';
 import api from '@/lib/api';
+import { getErrorMessage } from '@/lib/errors';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
@@ -12,6 +14,8 @@ import { cn } from '@/lib/utils';
 import { formatTxnDate } from '@/features/wallet/money';
 
 const STATUS_STYLES = {
+  UNCERTAIN: 'bg-amber-100 text-amber-900 ring-amber-200',
+  SENDING: 'bg-sky-50 text-sky-700 ring-sky-200',
   SENT: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
   SIMULATED: 'bg-blue-50 text-blue-700 ring-blue-200',
   PENDING: 'bg-amber-50 text-amber-700 ring-amber-200',
@@ -25,9 +29,10 @@ const inputClass =
 const labelClass = 'mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500';
 
 function StatusChip({ status }) {
+  const { t } = useTranslation();
   return (
     <span className={cn('inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ring-1', STATUS_STYLES[status] ?? STATUS_STYLES.SKIPPED)}>
-      {status}
+      {t(`delivery.${status}`)}
     </span>
   );
 }
@@ -36,6 +41,8 @@ function DispatchLogTab() {
   const { t, i18n } = useTranslation();
   const [rows, setRows] = useState([]);
   const [pagination, setPagination] = useState(null);
+  const [params] = useSearchParams();
+  const issueId = params.get('issueId');
   const [statusFilter, setStatusFilter] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -47,7 +54,7 @@ function DispatchLogTab() {
     setError(false);
     try {
       const res = await api.get('/admin/dispatch', {
-        params: { page, limit: 20, ...(statusFilter ? { status: statusFilter } : {}) },
+        params: { page, limit: 20, issueId: issueId || undefined, ...(statusFilter ? { status: statusFilter } : {}) },
       });
       setRows((prev) => (append ? [...prev, ...res.data.rows] : res.data.rows));
       setPagination(res.data.pagination);
@@ -56,7 +63,7 @@ function DispatchLogTab() {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter]);
+  }, [statusFilter, issueId]);
 
   useEffect(() => {
     load(1);
@@ -66,8 +73,10 @@ function DispatchLogTab() {
     setRetryingId(row._id);
     try {
       const res = await api.post(`/admin/dispatch/${row._id}/retry`);
-      toast.success(t('adminDispatch.retrySuccess'));
-      setRows((prev) => prev.map((r) => (r._id === row._id ? { ...r, ...res.data.row } : r)));
+      const status = res.data.row.status;
+      if (['FAILED', 'UNCERTAIN'].includes(status)) toast.error(t(`delivery.${status}`));
+      else toast.success(t(`delivery.${status}`));
+      setRows((prev) => prev.map((r) => (r._id === row._id ? { ...r, ...res.data.row, issueId: r.issueId } : r)));
     } catch {
       toast.error(t('adminDispatch.retryFailed'));
     } finally {
@@ -102,8 +111,9 @@ function DispatchLogTab() {
           aria-label={t('adminDispatch.statusLabel')}
         >
           <option value="">{t('adminDispatch.filterAll')}</option>
-          {Object.keys(STATUS_STYLES).map((s) => <option key={s} value={s}>{s}</option>)}
+          {Object.keys(STATUS_STYLES).map((s) => <option key={s} value={s}>{t(`delivery.${s}`)}</option>)}
         </select>
+        {issueId && <Link to="/admin/dispatch" className="text-link">{t('outreach.showAll')}</Link>}
         <Button variant="outline" size="sm" className="gap-1.5" onClick={() => load(1)}>
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           {t('common.retry')}
@@ -134,13 +144,14 @@ function DispatchLogTab() {
                     </span>
                   </div>
                   <Link
-                    to={`/issues/${row.issueId?._id ?? row.issueId}`}
-                    className="mt-2 block truncate font-semibold text-slate-900 hover:text-blue-700"
+                    to={`/admin/issues/${row.issueId?._id ?? row.issueId}`}
+                    className="mt-2 block truncate font-semibold text-slate-900 hover:text-primary"
                   >
                     {row.issueId?.title ?? '—'}
                   </Link>
                   {row.to && <p className="mt-0.5 truncate text-xs text-slate-500">{t('adminDispatch.to')}: {row.to}</p>}
-                  {row.lastError && <p className="mt-1 truncate text-xs text-red-600">{row.lastError}</p>}
+                  {row.status === 'UNCERTAIN' && <p className="inline-notice mt-2">{t('outreach.uncertain')}</p>}
+                  {row.status === 'FAILED' && <p className="mt-2 text-xs text-red-700">{t('outreach.failed')}</p>}
                   <p className="mt-1 text-xs text-slate-400">{formatTxnDate(row.updatedAt, i18n.language)}</p>
                   <div className="mt-3 flex gap-2">
                     <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setPreview(row)}>
@@ -172,7 +183,7 @@ function DispatchLogTab() {
           <div className="space-y-3 text-sm">
             <div className="flex flex-wrap items-center gap-2">
               <StatusChip status={preview.status} />
-              {preview.reason && <span className="text-xs text-slate-500">{preview.reason}</span>}
+              {preview.reason && <span className="text-xs text-muted-foreground">{t(`outreach.${preview.reason}`, { defaultValue: t(`delivery.${preview.status}`) })}</span>}
             </div>
             {preview.to && <p><span className="font-semibold">{t('adminDispatch.to')}:</span> {preview.to}</p>}
             {preview.subject && <p><span className="font-semibold">{t('adminDispatch.subject')}:</span> {preview.subject}</p>}
@@ -183,7 +194,7 @@ function DispatchLogTab() {
             ) : (
               <p className="text-slate-400">{t('adminDispatch.noPreview')}</p>
             )}
-            {preview.lastError && <p className="text-xs text-red-600">{preview.lastError}</p>}
+            {preview.status === 'FAILED' && <p className="text-xs text-red-700">{t('outreach.failed')}</p>}
           </div>
         )}
       </Dialog>
@@ -226,7 +237,7 @@ function AuthoritiesTab() {
     setEditing(authority?._id ?? 'new');
     setForm(
       authority
-        ? { ...authority, cityKeys: authority.cityKeys.join(', '), handles: { x: '', facebook: '', instagram: '', ...authority.handles } }
+        ? { ...authority, categories: authority.categories.map(normalizeCategoryKey), cityKeys: authority.cityKeys.join(', '), handles: { x: '', facebook: '', instagram: '', ...authority.handles } }
         : EMPTY_AUTHORITY,
     );
   }
@@ -249,7 +260,7 @@ function AuthoritiesTab() {
       setEditing(null);
       load();
     } catch (err) {
-      toast.error(err.response?.data?.error?.message ?? t('authority.saveFailed'));
+      toast.error(getErrorMessage(err, t));
     } finally {
       setSaving(false);
     }
@@ -285,7 +296,6 @@ function AuthoritiesTab() {
         <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-slate-300 bg-white py-16 text-center">
           <Building2 className="h-10 w-10 text-slate-300" aria-hidden="true" />
           <p className="font-medium text-slate-700">{t('authority.empty')}</p>
-          <p className="text-xs text-slate-400">npm run seed:authorities</p>
         </div>
       ) : (
         <ul className="space-y-3">
@@ -304,7 +314,7 @@ function AuthoritiesTab() {
                   <p className="mt-0.5 truncate text-xs text-slate-400">{authority.email}</p>
                   <div className="mt-2 flex flex-wrap gap-1">
                     {authority.categories.map((c) => (
-                      <span key={c} className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">{c}</span>
+                      <span key={c} className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">{c === '*' ? t('issues.feed.categoryAll') : t(`issues.categories.${normalizeCategoryKey(c)}`)}</span>
                     ))}
                     {authority.isFallback && (
                       <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700">{t('authority.fallbackBadge')}</span>
@@ -326,41 +336,52 @@ function AuthoritiesTab() {
         title={editing === 'new' ? t('authority.add') : t('authority.edit')}
         maxWidth="max-w-lg"
       >
-        <div className="space-y-3">
+        <form className="space-y-3" onSubmit={event => { event.preventDefault(); save(); }}>
           <div>
-            <label className={labelClass}>{t('authority.nameEn')}</label>
-            <input className={inputClass} value={form.nameEn} onChange={(e) => setForm({ ...form, nameEn: e.target.value })} />
+            <label htmlFor="authority-nameEn" className={labelClass}>{t('authority.nameEn')}</label>
+            <input id="authority-nameEn" required className={inputClass} value={form.nameEn} onChange={(e) => setForm({ ...form, nameEn: e.target.value })} />
           </div>
           <div>
-            <label className={labelClass}>{t('authority.nameHi')}</label>
-            <input className={inputClass} value={form.nameHi} onChange={(e) => setForm({ ...form, nameHi: e.target.value })} />
+            <label htmlFor="authority-nameHi" className={labelClass}>{t('authority.nameHi')}</label>
+            <input id="authority-nameHi" required className={inputClass} value={form.nameHi} onChange={(e) => setForm({ ...form, nameHi: e.target.value })} />
           </div>
           <div>
-            <label className={labelClass}>{t('authority.department')}</label>
-            <input className={inputClass} value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })} />
+            <label htmlFor="authority-department" className={labelClass}>{t('authority.department')}</label>
+            <input id="authority-department" required className={inputClass} value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })} />
           </div>
           <div>
-            <label className={labelClass}>{t('authority.email')}</label>
-            <input className={inputClass} type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+            <label htmlFor="authority-email" className={labelClass}>{t('authority.email')}</label>
+            <input id="authority-email" required className={inputClass} type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
           </div>
           <div>
-            <label className={labelClass}>{t('authority.cityKeys')}</label>
-            <input className={inputClass} value={form.cityKeys} onChange={(e) => setForm({ ...form, cityKeys: e.target.value })} placeholder="bengaluru, bangalore" />
+            <label htmlFor="authority-cityKeys" className={labelClass}>{t('authority.cityKeys')}</label>
+            <input id="authority-cityKeys" required className={inputClass} value={form.cityKeys} onChange={(e) => setForm({ ...form, cityKeys: e.target.value })} placeholder={t('authority.example')} />
           </div>
-          <div>
-            <label className={labelClass}>{t('authority.categories')}</label>
-            <input
-              className={inputClass}
-              value={form.categories.join(', ')}
-              onChange={(e) => setForm({ ...form, categories: e.target.value.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean) })}
-              placeholder="ROAD, WATER, *"
-            />
-          </div>
+          <fieldset>
+            <legend className={labelClass}>{t('authority.categories')}</legend>
+            <div className="flex flex-wrap gap-2">
+              {['*', ...ISSUE_CATEGORIES].map(category => {
+                const selected = form.categories.includes(category);
+                return (
+                  <button key={category} type="button" aria-pressed={selected}
+                    className={cn('rounded-full border px-3 py-2 text-xs font-semibold', selected ? 'border-primary bg-primary text-white' : 'bg-white hover:bg-secondary')}
+                    onClick={() => {
+                      const rest = form.categories.filter(item => item !== '*' && item !== category);
+                      const categories = selected ? rest : category === '*' ? ['*'] : [...rest, category];
+                      setForm({ ...form, categories });
+                    }}>
+                    {category === '*' ? t('issues.feed.categoryAll') : t(`issues.categories.${category}`)}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-xs text-muted-foreground">{t('authority.routingHint')}</p>
+          </fieldset>
           <div className="grid grid-cols-3 gap-2">
             {['x', 'facebook', 'instagram'].map((handle) => (
               <div key={handle}>
-                <label className={labelClass}>{t(`authority.${handle}`)}</label>
-                <input
+                <label htmlFor={`authority-${handle}`} className={labelClass}>{t(`authority.${handle}`)}</label>
+                <input id={`authority-${handle}`}
                   className={inputClass}
                   value={form.handles?.[handle] ?? ''}
                   onChange={(e) => setForm({ ...form, handles: { ...form.handles, [handle]: e.target.value } })}
@@ -378,11 +399,11 @@ function AuthoritiesTab() {
               {t('authority.fallback')}
             </label>
           </div>
-          <Button className="w-full gap-2" disabled={saving} onClick={save}>
+          <Button className="w-full gap-2" disabled={saving || !form.categories.length} type="submit">
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
             {t('authority.save')}
           </Button>
-        </div>
+        </form>
       </Dialog>
     </div>
   );
@@ -393,12 +414,12 @@ export default function AdminDispatchPage() {
   const [tab, setTab] = useState('log');
 
   return (
-    <div className="min-h-screen bg-slate-50 py-8">
-      <div className="mx-auto max-w-3xl px-4">
-        <h1 className="text-3xl font-bold text-slate-900">{t('adminDispatch.title')}</h1>
+    <div className="min-w-0">
+      <div className="w-full">
+        <h1 className="section-title">{t('adminDispatch.title')}</h1>
         <p className="mt-2 text-slate-600">{t('adminDispatch.subtitle')}</p>
 
-        <div className="mt-6 flex gap-1 rounded-xl bg-slate-100 p-1" role="tablist">
+        <div className="mt-6 flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1" role="tablist">
           {[
             { key: 'log', label: t('adminDispatch.tab.log'), icon: Send },
             { key: 'authorities', label: t('adminDispatch.tab.authorities'), icon: Building2 },

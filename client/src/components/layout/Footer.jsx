@@ -8,8 +8,8 @@ export default function Footer() {
   const year = new Date().getFullYear();
 
   return (
-    <footer className="border-t border-border/70 bg-card/60 pb-24 xl:pb-0">
-      <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
+    <footer className="border-t border-border bg-[#f4f4ec] pb-24 lg:pb-0">
+      <div className="wrap py-10">
         <div className="flex flex-col gap-8 md:flex-row md:items-start md:justify-between">
           <div className="max-w-sm space-y-3">
             <Logo />
@@ -39,7 +39,7 @@ export default function Footer() {
                 {t('nav.localServices')}
               </Link>
               <Link to="/local/register" className="text-muted-foreground transition-colors hover:text-foreground">
-                {t('local.registerCta')}
+                {t('nav.offer')}
               </Link>
               <Link to="/my-activity" className="text-muted-foreground transition-colors hover:text-foreground">
                 {t('nav.myActivity')}
@@ -50,7 +50,7 @@ export default function Footer() {
 
         <div className="mt-8 flex flex-col gap-3 border-t border-border/70 pt-6 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
           <p>{t('footer.copyright', { year })}</p>
-          <p>{t('footer.simulated')}</p>
+          <p>{t('footer.disclaimer')}</p>
         </div>
       </div>
     </footer>

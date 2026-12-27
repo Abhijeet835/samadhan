@@ -1,3 +1,4 @@
+import { recheckSupportTarget } from './campaign.service.js';
 import Issue from '../issues/issue.model.js';
 import IssueSupport from '../issues/issueSupport.model.js';
 import AuditLog from './auditLog.model.js';
@@ -15,11 +16,13 @@ import { notifyUsers } from '../notifications/notification.service.js';
  * funding goal, then triggers awareness campaigns (Instagram/X) & notifications.
  */
 export async function checkTiers(issueId) {
+  const doc = await Issue.findById(issueId).lean();
+  if (doc && doc.issueType !== 'POOL_FUNDS' && !doc.fundPaise) return recheckSupportTarget(doc);
+  // Legacy funded records retain their historical escalation rules.
   const thresholds = await getEffectiveTierThresholds();
   const claimedTiers = [];
   let explosionClaimed = false;
 
-  const doc = await Issue.findById(issueId).lean();
   if (doc && doc.status !== 'REJECTED' && !doc.explosionTriggered) {
     const isPool = doc.issueType === 'POOL_FUNDS';
     const reached = isPool

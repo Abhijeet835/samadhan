@@ -1,10 +1,9 @@
 import { env, isProduction } from '../config/env.js';
 
-// Demo/sample seeds refuse production unless ALLOW_DEMO_SEED=true.
+// Only an explicitly selected development database may receive sample data.
 export function guardDemoSeed() {
-  if (isProduction && !env.allowDemoSeed) {
-    console.error('[seed] Refusing to run demo/sample seed in production. Set ALLOW_DEMO_SEED=true to override (then remove it).');
-    process.exit(1);
+  if (isProduction || (env.nodeEnv !== 'preview' && !env.allowDemoSeed)) {
+    throw new Error('Use npm run preview:local or set ALLOW_DEMO_SEED=true on a dedicated development database.');
   }
 }
 

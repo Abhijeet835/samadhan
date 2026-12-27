@@ -1,484 +1,196 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
-import {
-  Ban,
-  ExternalLink,
-  Eye,
-  Inbox,
-  Loader2,
-  RefreshCw,
-  Send,
-  Sparkles,
-} from 'lucide-react';
+import { ArrowUpRight, Eye, Loader2, RefreshCw, Send, Sparkles } from 'lucide-react';
 
 import api from '@/lib/api';
+import { getErrorMessage } from '@/lib/errors';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
-import { PLATFORM_STYLES } from '@/features/global/OfficialCampaigns';
 import { formatTxnDate } from '@/features/wallet/money';
-import { cn } from '@/lib/utils';
 
-const STATUS_STYLES = {
-  GENERATED: 'bg-amber-50 text-amber-700 ring-amber-200',
-  POSTING: 'bg-sky-50 text-sky-700 ring-sky-200',
-  POSTED: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
-  SIMULATED: 'bg-blue-50 text-blue-700 ring-blue-200',
-  FAILED: 'bg-red-50 text-red-700 ring-red-200',
-  TAKEN_DOWN: 'bg-slate-100 text-slate-500 ring-slate-200',
-};
+const statuses = ['GENERATED', 'POSTING', 'SUBMITTED', 'POSTED', 'SIMULATED', 'UNCERTAIN', 'FAILED', 'TAKEN_DOWN'];
+const platforms = ['X', 'INSTAGRAM', 'FACEBOOK', 'REDDIT', 'WHATSAPP', 'TELEGRAM'];
 
-const PLATFORMS = ['X', 'INSTAGRAM', 'FACEBOOK', 'REDDIT', 'WHATSAPP', 'TELEGRAM'];
-
-const selectClass =
-  'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-transparent focus:ring-2 focus:ring-blue-500';
+function postState(post) {
+  const draft = ['GENERATED', 'SIMULATED', 'FAILED'].includes(post.status);
+  const open = ['ACTIVE', 'ACKNOWLEDGED', 'IN_PROGRESS'].includes(post.issueId?.status);
+  const ready = open && ['LIVE', 'DEMO_MODE', 'PREVIEW'].includes(post.policy);
+  const automaticChannel = post.platform !== 'WHATSAPP';
+  return {
+    regenerate: open && draft,
+    publish: draft && ready && automaticChannel,
+    live: post.policy === 'LIVE' && post.configured,
+    reason: !draft ? null : !automaticChannel ? 'manual' : !open ? 'closed' :
+      !ready ? post.policy : !post.configured ? 'unconfigured' : post.policy,
+  };
+}
 
 export default function AdminSocialPage() {
   const { t, i18n } = useTranslation();
-  const [posts, setPosts] = useState([]);
-  const [pagination, setPagination] = useState(null);
-  const [publishMode, setPublishMode] = useState('AUTO');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [platformFilter, setPlatformFilter] = useState('');
-  const [tierFilter, setTierFilter] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
-  const [busyId, setBusyId] = useState(null);
-  const [savingMode, setSavingMode] = useState(false);
+  const [params] = useSearchParams();
+  const issueId = params.get('issueId');
+  const [data, setData] = useState(null);
+  const [status, setStatus] = useState('');
+  const [platform, setPlatform] = useState('');
+  const [page, setPage] = useState(1);
+  const [tick, setTick] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(null);
-  const [takedownTarget, setTakedownTarget] = useState(null);
-  const [takedownReason, setTakedownReason] = useState('');
-
-  const load = useCallback(
-    async (page = 1, append = false) => {
-      if (!append) setLoading(true);
-      setError(false);
-      try {
-        const res = await api.get('/admin/social', {
-          params: {
-            page,
-            limit: 20,
-            ...(statusFilter ? { status: statusFilter } : {}),
-            ...(platformFilter ? { platform: platformFilter } : {}),
-            ...(tierFilter ? { tier: tierFilter } : {}),
-          },
-        });
-        setPosts((prev) => (append ? [...prev, ...res.data.posts] : res.data.posts));
-        setPagination(res.data.pagination);
-        if (res.data.socialPublishMode) {
-          setPublishMode(res.data.socialPublishMode);
-        }
-      } catch {
-        setError(true);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [statusFilter, platformFilter, tierFilter],
-  );
+  const [removing, setRemoving] = useState(false);
+  const [reason, setReason] = useState('');
+  const refresh = () => setTick(n => n + 1);
 
   useEffect(() => {
-    load(1);
-  }, [load]);
+    const ctl = new AbortController();
+    setFailed(false);
+    setData(null);
+    api.get('/admin/social', {
+      params: { issueId: issueId || undefined, page, limit: 12, platform: platform || undefined, status: status || undefined },
+      signal: ctl.signal,
+    }).then(res => { if (!ctl.signal.aborted) setData(res.data); })
+      .catch(() => { if (!ctl.signal.aborted) setFailed(true); });
+    return () => ctl.abort();
+  }, [issueId, page, status, platform, tick]);
 
-  async function togglePublishMode(nextMode) {
-    if (savingMode || nextMode === publishMode) return;
-    setSavingMode(true);
+  async function changeMode(next) {
+    if (busy || next === data?.socialPublishMode) return;
+    setBusy(true);
     try {
-      const res = await api.patch('/admin/social/settings', { socialPublishMode: nextMode });
-      setPublishMode(res.data.socialPublishMode);
-      toast.success(t('adminSocial.modeSaved', { mode: res.data.socialPublishMode }));
-    } catch {
-      toast.error(t('adminSocial.actionFailed'));
-    } finally {
-      setSavingMode(false);
-    }
-  }
-
-  async function runPostAction(postId, action, successKey) {
-    if (busyId) return;
-    setBusyId(postId);
-    try {
-      const res = await api.post(`/admin/social/${postId}/${action}`);
-      setPosts((prev) => prev.map((p) => (p._id === postId ? { ...p, ...res.data.post } : p)));
-      toast.success(t(successKey));
+      const res = await api.patch('/admin/social/settings', { socialPublishMode: next });
+      setData(old => old && { ...old, socialPublishMode: res.data.socialPublishMode });
+      toast.success(t('adminSocial.modeSaved', { mode: t(`adminSocial.modes.${next}`) }));
     } catch (err) {
-      toast.error(err.response?.data?.error?.message ?? t('adminSocial.actionFailed'));
+      toast.error(getErrorMessage(err, t));
     } finally {
-      setBusyId(null);
+      setBusy(false);
     }
   }
 
-  async function confirmTakedown() {
-    if (!takedownTarget || !takedownReason.trim() || busyId) return;
-    setBusyId(takedownTarget._id);
+  function inspect(post) {
+    setPreview(post);
+    setRemoving(false);
+    setReason('');
+  }
+
+  async function run(action) {
+    if (busy || !preview) return;
+    setBusy(true);
     try {
-      const res = await api.post(`/admin/social/${takedownTarget._id}/takedown`, {
-        reason: takedownReason.trim(),
-      });
-      setPosts((prev) =>
-        prev.map((p) => (p._id === takedownTarget._id ? { ...p, ...res.data.post } : p)),
-      );
-      toast.success(t('adminSocial.takedownSuccess'));
-      setTakedownTarget(null);
-      setTakedownReason('');
+      const { data: { post } } = await api.post('/admin/social/' + preview._id + '/' + action,
+        action === 'takedown' ? { reason: reason.trim() } : {});
+      const message = action === 'regenerate' ? t('adminSocial.regenerateSuccess') : t(`delivery.${post.status}`);
+      if (['FAILED', 'UNCERTAIN'].includes(post.status)) toast.error(message);
+      else toast.success(message);
+      if (action === 'regenerate') inspect({ ...preview, ...post, issueId: preview.issueId });
+      else setPreview(null);
+      refresh();
     } catch (err) {
-      toast.error(err.response?.data?.error?.message ?? t('adminSocial.actionFailed'));
+      toast.error(getErrorMessage(err, t));
     } finally {
-      setBusyId(null);
+      setBusy(false);
     }
   }
 
+  const action = preview && postState(preview);
   return (
-    <div className="min-h-screen bg-slate-50 py-8">
-      <div className="mx-auto max-w-4xl px-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h1 className="text-3xl font-bold text-slate-900">{t('adminSocial.title')}</h1>
-            <p className="mt-2 text-slate-600">{t('adminSocial.subtitle')}</p>
-          </div>
-
-          <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
-            <span className="px-2 text-xs font-semibold text-slate-500">
-              {t('adminSocial.publishMode')}
-            </span>
-            {['AUTO', 'REVIEW'].map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                disabled={savingMode}
-                onClick={() => togglePublishMode(mode)}
-                className={cn(
-                  'rounded-lg px-3 py-1.5 text-xs font-bold transition-colors',
-                  publishMode === mode
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:bg-slate-100',
-                )}
-              >
-                {t(`adminSocial.modes.${mode}`)}
-              </button>
-            ))}
-          </div>
+    <section>
+      <h1 className="section-title">{t('adminSocial.title')}</h1>
+      <div className="quiet-panel my-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="min-w-0 flex-1 basis-72">
+          <h2 className="font-semibold">{t('adminSocial.publishMode')}</h2>
+          <p className="mt-1 text-sm leading-relaxed text-muted-foreground">{t('adminSocial.subtitle')}</p>
         </div>
-
-        <div className="mt-6 flex flex-wrap items-center gap-2">
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className={selectClass}
-            aria-label={t('adminSocial.filterStatus')}
-          >
-            <option value="">{t('adminSocial.filterStatus')}</option>
-            {Object.keys(STATUS_STYLES).map((s) => (
-              <option key={s} value={s}>{s}</option>
-            ))}
-          </select>
-
-          <select
-            value={platformFilter}
-            onChange={(e) => setPlatformFilter(e.target.value)}
-            className={selectClass}
-            aria-label={t('adminSocial.filterPlatform')}
-          >
-            <option value="">{t('adminSocial.filterPlatform')}</option>
-            {PLATFORMS.map((p) => (
-              <option key={p} value={p}>{p}</option>
-            ))}
-          </select>
-
-          <select
-            value={tierFilter}
-            onChange={(e) => setTierFilter(e.target.value)}
-            className={selectClass}
-            aria-label={t('adminSocial.filterTier')}
-          >
-            <option value="">{t('adminSocial.filterTier')}</option>
-            <option value="1">{t('adminDispatch.tier')} 1</option>
-            <option value="2">{t('adminDispatch.tier')} 2</option>
-          </select>
-
-          <Button variant="outline" size="sm" className="ml-auto gap-1.5" onClick={() => load(1)}>
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            {t('common.retry')}
-          </Button>
+        <div className="tab-bar">
+          {['REVIEW', 'AUTO'].map(key => (
+            <button key={key} type="button" className={`tab-pill ${data?.socialPublishMode === key ? 'tab-pill-active' : 'tab-pill-idle'}`}
+              disabled={busy || !data} aria-pressed={data?.socialPublishMode === key} onClick={() => changeMode(key)}>
+              {t(`adminSocial.modes.${key}`)}
+            </button>
+          ))}
         </div>
-
-        <div className="mt-6">
-          {loading ? (
-            <div className="space-y-3" aria-label={t('common.loading')}>
-              {[0, 1, 2].map((n) => (
-                <div key={n} className="h-28 animate-pulse rounded-xl bg-slate-200" />
-              ))}
-            </div>
-          ) : error ? (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-white py-12 text-center">
-              <p className="text-slate-600">{t('adminSocial.loadFailed')}</p>
-              <Button variant="outline" size="sm" className="mt-3" onClick={() => load(1)}>
-                {t('common.retry')}
-              </Button>
-            </div>
-          ) : posts.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-slate-300 bg-white py-16 text-center">
-              <Inbox className="h-10 w-10 text-slate-300" aria-hidden="true" />
-              <p className="font-medium text-slate-700">{t('adminSocial.empty')}</p>
-            </div>
-          ) : (
-            <>
-              <ul className="space-y-3">
-                {posts.map((post) => {
-                  const isBusy = busyId === post._id;
-                  const canPublish =
-                    ['GENERATED', 'SIMULATED'].includes(post.status) &&
-                    post.platform !== 'WHATSAPP';
-                  const canRetry = post.status === 'FAILED';
-                  const canRegenerate = !['POSTED', 'TAKEN_DOWN'].includes(post.status);
-                  const canTakedown = post.status !== 'TAKEN_DOWN';
-
-                  return (
-                    <li key={post._id}>
-                      <Card className={cn(post.status === 'TAKEN_DOWN' && 'opacity-65')}>
-                        <CardContent className="pt-4">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span
-                              className={cn(
-                                'rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide',
-                                PLATFORM_STYLES[post.platform],
-                              )}
-                            >
-                              {post.platform}
-                            </span>
-                            <span
-                              className={cn(
-                                'inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ring-1',
-                                STATUS_STYLES[post.status] ?? STATUS_STYLES.GENERATED,
-                              )}
-                            >
-                              {post.status}
-                            </span>
-                            <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-700 ring-1 ring-violet-200">
-                              {t('adminDispatch.tier')} {post.tier}
-                            </span>
-                            <span className="text-[11px] font-medium text-slate-400">
-                              {post.generationSource}
-                            </span>
-                            <span className="ml-auto text-xs text-slate-400">
-                              {t('adminSocial.clicks', { count: post.shareClicks ?? 0 })}
-                            </span>
-                          </div>
-
-                          <Link
-                            to={`/issues/${post.issueId?._id ?? post.issueId}`}
-                            className="mt-2 block truncate font-semibold text-slate-900 hover:text-blue-700"
-                          >
-                            {post.issueId?.title ?? '—'}
-                          </Link>
-
-                          <p className="mt-1 line-clamp-2 text-xs text-slate-600">
-                            {i18n.language?.startsWith('hi') ? post.captionHi : post.captionEn}
-                          </p>
-
-                          {post.lastError && (
-                            <p className="mt-1 truncate text-xs text-red-600">{post.lastError}</p>
-                          )}
-                          {post.takedownReason && (
-                            <p className="mt-1 text-xs text-slate-500">
-                              {t('adminSocial.takedownReasonLabel')}: {post.takedownReason}
-                            </p>
-                          )}
-
-                          <p className="mt-1 text-[11px] text-slate-400">
-                            {formatTxnDate(post.updatedAt, i18n.language)}
-                          </p>
-
-                          <div className="mt-3 flex flex-wrap gap-2">
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="gap-1.5"
-                              onClick={() => setPreview(post)}
-                            >
-                              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                              {t('adminDispatch.preview')}
-                            </Button>
-
-                            {canPublish && (
-                              <Button
-                                size="sm"
-                                className="gap-1.5"
-                                disabled={isBusy}
-                                onClick={() =>
-                                  runPostAction(post._id, 'publish', 'adminSocial.publishSuccess')
-                                }
-                              >
-                                {isBusy ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                                )}
-                                {t('adminSocial.publish')}
-                              </Button>
-                            )}
-
-                            {canRetry && (
-                              <Button
-                                size="sm"
-                                className="gap-1.5"
-                                disabled={isBusy}
-                                onClick={() =>
-                                  runPostAction(post._id, 'retry', 'adminSocial.retrySuccess')
-                                }
-                              >
-                                {isBusy ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                                )}
-                                {t('adminDispatch.retry')}
-                              </Button>
-                            )}
-
-                            {canRegenerate && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                className="gap-1.5"
-                                disabled={isBusy}
-                                onClick={() =>
-                                  runPostAction(
-                                    post._id,
-                                    'regenerate',
-                                    'adminSocial.regenerateSuccess',
-                                  )
-                                }
-                              >
-                                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                                {t('adminSocial.regenerate')}
-                              </Button>
-                            )}
-
-                            {canTakedown && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                className="gap-1.5 border-red-200 text-red-600 hover:bg-red-50"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  setTakedownTarget(post);
-                                  setTakedownReason('');
-                                }}
-                              >
-                                <Ban className="h-3.5 w-3.5" aria-hidden="true" />
-                                {t('adminSocial.takedown')}
-                              </Button>
-                            )}
-
-                            {post.externalUrl && (
-                              <a
-                                href={post.externalUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="ml-auto inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline"
-                              >
-                                {t('social.viewPost')}
-                                <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                              </a>
-                            )}
-                          </div>
-                        </CardContent>
-                      </Card>
-                    </li>
-                  );
-                })}
-              </ul>
-
-              {pagination && pagination.page < pagination.totalPages && (
-                <Button
-                  variant="outline"
-                  className="mt-4 w-full"
-                  onClick={() => load(pagination.page + 1, true)}
-                >
-                  {t('common.loadMore')}
-                </Button>
-              )}
-            </>
-          )}
-        </div>
-
-        <Dialog
-          open={!!preview}
-          onClose={() => setPreview(null)}
-          title={t('adminSocial.previewTitle')}
-          maxWidth="max-w-2xl"
-        >
-          {preview && (
-            <div className="space-y-4 text-sm">
-              {preview.titleEn && (
-                <div>
-                  <p className="text-xs font-semibold uppercase text-slate-400">
-                    {t('share.langEn')}
-                  </p>
-                  <p className="mt-1 font-semibold text-slate-900">{preview.titleEn}</p>
-                </div>
-              )}
-              <div>
-                <p className="text-xs font-semibold uppercase text-slate-400">
-                  {t('share.langEn')}
-                </p>
-                <pre className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-xs text-slate-700">
-                  {preview.captionEn}
-                </pre>
-              </div>
-              {preview.titleHi && (
-                <div>
-                  <p className="text-xs font-semibold uppercase text-slate-400">
-                    {t('share.langHi')}
-                  </p>
-                  <p className="mt-1 font-semibold text-slate-900">{preview.titleHi}</p>
-                </div>
-              )}
-              <div>
-                <p className="text-xs font-semibold uppercase text-slate-400">
-                  {t('share.langHi')}
-                </p>
-                <pre className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-xs text-slate-700">
-                  {preview.captionHi}
-                </pre>
-              </div>
-            </div>
-          )}
-        </Dialog>
-
-        <Dialog
-          open={!!takedownTarget}
-          onClose={() => !busyId && setTakedownTarget(null)}
-          title={t('adminSocial.takedownTitle')}
-          maxWidth="max-w-md"
-        >
-          <div className="space-y-3">
-            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
-              {t('adminSocial.takedownReasonLabel')}
-            </label>
-            <textarea
-              rows={3}
-              maxLength={500}
-              value={takedownReason}
-              onChange={(e) => setTakedownReason(e.target.value)}
-              placeholder={t('adminSocial.takedownPlaceholder')}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-transparent focus:ring-2 focus:ring-blue-500"
-            />
-            <Button
-              className="w-full gap-2 bg-red-600 hover:bg-red-700"
-              disabled={!takedownReason.trim() || !!busyId}
-              onClick={confirmTakedown}
-            >
-              {busyId && <Loader2 className="h-4 w-4 animate-spin" />}
-              {t('adminSocial.confirmTakedown')}
-            </Button>
-          </div>
-        </Dialog>
       </div>
-    </div>
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <select className="field-input w-auto" aria-label={t('adminSocial.filterStatus')} value={status} onChange={e => { setStatus(e.target.value); setPage(1); }}>
+          <option value="">{t('adminSocial.filterStatus')}</option>
+          {statuses.map(key => <option key={key} value={key}>{t(`delivery.${key}`)}</option>)}
+        </select>
+        <select className="field-input w-auto" aria-label={t('adminSocial.filterPlatform')} value={platform} onChange={e => { setPlatform(e.target.value); setPage(1); }}>
+          <option value="">{t('adminSocial.filterPlatform')}</option>
+          {platforms.map(key => <option key={key} value={key}>{t(`channels.${key}`)}</option>)}
+        </select>
+        {issueId && <Link to="/admin/social" onClick={() => setPage(1)} className="text-link">{t('outreach.showAll')}</Link>}
+        <Button className="sm:ml-auto" variant="outline" onClick={refresh} disabled={busy}><RefreshCw />{t('ops.refresh')}</Button>
+      </div>
+      {failed ? <p role="alert" className="inline-notice">{t('adminSocial.loadFailed')}</p>
+        : !data ? <p role="status">{t('common.loading')}</p>
+        : !data.posts.length ? <p className="quiet-panel text-center">{t('adminSocial.empty')}</p>
+        : <ul className="grid gap-3 xl:grid-cols-2">
+          {data.posts.map(post => (
+            <li key={post._id} className="quiet-panel flex min-w-0 flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <strong className="text-sm text-primary">{t(`channels.${post.platform}`)}</strong>
+                <span className="rounded-full bg-secondary px-3 py-1 font-bold">{t(`delivery.${post.status}`)}</span>
+              </div>
+              {post.issueId && <Link className="text-link" to={'/admin/issues/' + post.issueId._id}>{post.issueId.title}<ArrowUpRight className="shrink-0" /></Link>}
+              <p className="line-clamp-3 whitespace-pre-line text-sm leading-relaxed text-muted-foreground">{i18n.language === 'hi' ? post.captionHi : post.captionEn}</p>
+              {post.status === 'UNCERTAIN' && <p className="inline-notice">{t('outreach.uncertain')}</p>}
+              {post.removalState === 'CHECK' && <p className="inline-notice">{t('outreach.removal')}</p>}
+              <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+                <p className="text-xs text-muted-foreground">{post.generationSource === 'GEMINI' ? t('social.aiBadge') : t('social.templateBadge')} · {formatTxnDate(post.updatedAt, i18n.language)}</p>
+                <Button variant="outline" size="sm" onClick={() => inspect(post)}><Eye />{t('common.viewDetails')}</Button>
+              </div>
+            </li>
+          ))}
+        </ul>}
+      {data?.pagination.totalPages > 1 && (
+        <div className="mt-5 flex items-center justify-between gap-2">
+          <Button size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>{t('local.prev')}</Button>
+          <span>{t('local.page', { page, pages: data.pagination.totalPages })}</span>
+          <Button size="sm" disabled={page >= data.pagination.totalPages} onClick={() => setPage(page + 1)}>{t('local.next')}</Button>
+        </div>
+      )}
+
+      <Dialog open={!!preview} onClose={() => !busy && setPreview(null)} title={removing ? t('adminSocial.takedownTitle') : t('adminSocial.previewTitle')} maxWidth="max-w-2xl">
+        {preview && (
+          <div className="space-y-4">
+            <p className="font-semibold">{t(`channels.${preview.platform}`)} · {t(`delivery.${preview.status}`)}</p>
+            {['En', 'Hi'].map(lang => (
+              <div key={lang} className="rounded-xl bg-muted p-4 text-sm leading-relaxed" lang={lang.toLowerCase()}>
+                {preview['title' + lang] && <b>{preview['title' + lang]}</b>}
+                <p className="whitespace-pre-line">{preview['caption' + lang]}</p>
+              </div>
+            ))}
+            {preview.status === 'POSTED' && /^https:\/\//.test(preview.externalUrl) && <a href={preview.externalUrl} className="text-link" target="_blank" rel="noreferrer">{t('social.viewPost')}<ArrowUpRight /></a>}
+            {preview.status === 'UNCERTAIN' && <p className="inline-notice">{t('outreach.uncertain')}</p>}
+            {preview.removalState === 'CHECK' && <p className="inline-notice">{t('outreach.removal')}</p>}
+            {preview.status === 'FAILED' && <p className="inline-notice">{t('outreach.failed')}</p>}
+            {action.reason && <p className="text-sm text-muted-foreground">{t(`outreach.${action.reason}`)}</p>}
+            {removing ? (
+              <form className="space-y-3" onSubmit={e => { e.preventDefault(); run('takedown'); }}>
+                <label className="form-label">{t('adminSocial.takedownReasonLabel')}
+                  <textarea className="field-input mt-1.5" value={reason} maxLength={500} required onChange={e => setReason(e.target.value)} />
+                </label>
+                <Button variant="destructive" disabled={busy || !reason.trim()}>{t('adminSocial.confirmTakedown')}</Button>
+              </form>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                {busy && <Loader2 size={18} className="animate-spin" />}
+                {action.publish && action.live && (
+                  <Button disabled={busy} onClick={() => run(preview.status === 'FAILED' ? 'retry' : 'publish')}>
+                    <Send />{t('adminSocial.publish')}
+                  </Button>
+                )}
+                {action.regenerate && <Button variant="outline" disabled={busy} onClick={() => run('regenerate')}><Sparkles />{t('adminSocial.regenerate')}</Button>}
+                {preview.status !== 'TAKEN_DOWN' && <button type="button" className="text-link p-2 text-red-700 sm:ml-auto" disabled={busy} onClick={() => setRemoving(true)}>{t('adminSocial.takedown')}</button>}
+              </div>
+            )}
+            {action.regenerate && !removing && <p className="text-xs text-muted-foreground">{t('outreach.aiDraft')}</p>}
+          </div>
+        )}
+      </Dialog>
+    </section>
   );
 }

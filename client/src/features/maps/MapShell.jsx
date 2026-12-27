@@ -10,7 +10,7 @@ import { DEFAULT_CENTER } from './geo';
  * Base map: OSM tiles, visible attribution, tile-error fallback. Wrapped in
  * `relative isolate z-0` so Leaflet panes never overlay dialogs/Navbar.
  */
-export default function MapShell({ center = DEFAULT_CENTER, zoom = 13, height = 420, scrollWheelZoom = true, children, className = '', onReady }) {
+export default function MapShell({ center = DEFAULT_CENTER, zoom = 13, minZoom = 1, height = 420, scrollWheelZoom = true, children, className = '', onReady }) {
   const { t } = useTranslation();
   const [tileError, setTileError] = useState(false);
 
@@ -24,6 +24,7 @@ export default function MapShell({ center = DEFAULT_CENTER, zoom = 13, height = 
       <MapContainer
         center={center}
         zoom={zoom}
+        minZoom={minZoom}
         scrollWheelZoom={scrollWheelZoom}
         className="h-full w-full"
         ref={onReady}

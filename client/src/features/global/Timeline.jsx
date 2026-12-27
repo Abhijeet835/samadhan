@@ -29,7 +29,7 @@ export default function Timeline({ updates }) {
             {kind ? (
               <p className="flex items-center gap-1.5 text-sm font-medium text-slate-900">
                 <Icon className="h-4 w-4 text-slate-500" aria-hidden="true" />
-                {t(kind.label)}
+                {update.kind === 'AUTHORITY_ASSIGNED' && !update.authorityId ? t('admin.unassigned') : t(kind.label)}
                 {update.authorityId?.nameEn ? ` · ${update.authorityId.nameEn}` : ''}
               </p>
             ) : (
@@ -45,7 +45,7 @@ export default function Timeline({ updates }) {
               {formatTxnDate(update.createdAt, i18n.language)}
               {update.actorId?.name ? ` · ${update.actorId.name}` : ''}
             </p>
-            {update.note && <p className="mt-1 text-sm text-slate-600">{update.note}</p>}
+            {update.note && update.kind !== 'AUTHORITY_ASSIGNED' && <p className="mt-1 text-sm text-slate-600">{update.note}</p>}
           </li>
         );
       })}
