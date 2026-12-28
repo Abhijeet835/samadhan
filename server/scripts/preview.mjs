@@ -31,6 +31,10 @@ try {
   await seedAuthorities();
   await seedProviders();
   await seedReports();
+  const { practiceCredentials, provisionPractice } = await import('../src/seed/practice.js');
+  const { provisionComplaintExamples } = await import('../src/seed/complaintExamples.js');
+  await provisionPractice(practiceCredentials());
+  await provisionComplaintExamples();
   // Only the isolated browser suite needs a visit whose time has already arrived.
   if (process.argv.includes('--accepted-visit')) {
     const provider = await mongoose.model('User').findOne({ email: 'provider@samadhan.local' });

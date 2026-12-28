@@ -31,6 +31,7 @@ Local base URL `http://127.0.0.1:5000/api`. JSON success responses contain `{ "s
 | Method and path | Behavior |
 | --- | --- |
 | GET `/issues/meta`, GET `/issues` | Public categories and targets, paginated reports. Filter with `scope` (LOCAL or GENERAL), `q`, `category`, `state`, `city`, `importance`, `status`, `thresholdReached` or `lang`. |
+| GET `/issues?includeExamples=true` | Adds a separate `examples` array of up to four bilingual, read-only complaint examples on the first page. Supports general scope and category filtering. Searches, local scope and status filters omit examples. They have no public IDs and do not affect report totals. |
 | GET `/issues/stats/locations`, GET `/issues/stats/partners`, GET `/issues/trending` | Public location totals, resolutions and supported campaigns |
 | GET `/issues/map` | Public. Supply all of `west,south,east,north` or none. Maximum span is 40 degrees per axis. Filter by category, status and minTier. Check `truncated` and zoom for detail. |
 | GET `/issues/:issueId`, GET `/issues/:issueId/supporters` | Details, timeline, public supporter names on local reports only. Rejected reports are restricted. |

@@ -155,6 +155,32 @@ test('request a visit, disclose contact after acceptance, cancel and release the
   expect([...failures, ...errors]).toEqual([]);
 });
 
+test('bilingual example complaints open separately from real submissions and local results', async ({ page }) => {
+  const failures = await localOnly(page);
+  await page.setViewportSize({ width: 375, height: 820 });
+  await page.goto('/issues');
+  const section = page.locator('section[aria-labelledby="examples-title"]');
+  await expect(section.locator('details')).toHaveCount(4);
+  await expect(section.locator('a,button,form')).toHaveCount(0);
+  const exam = section.locator('details').filter({ hasText: 'exam fee' });
+  await exam.locator('summary').click();
+  await expect(exam.getByText(/match the receipt/)).toBeVisible();
+  await page.locator('header button span[lang=hi]').first().click();
+  await expect(section).toContainText('शिकायतों के उदाहरण');
+  const hindi = section.locator('details').filter({ hasText: 'छात्रवृत्ति' });
+  await hindi.locator('summary').click();
+  await expect(hindi.getByText(/भुगतान की संभावित तारीख/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.goto('/issues?scope=GENERAL&category=PUBLIC_POLICY');
+  await expect(section.locator('details')).toHaveCount(1);
+  await expect(section).toContainText('बस पास');
+  const loaded = page.waitForResponse(r => r.url().includes('/api/issues?') && r.url().includes('scope=LOCAL'));
+  await page.goto('/issues?scope=LOCAL');
+  await loaded;
+  await expect(section).toHaveCount(0);
+  expect(failures).toEqual([]);
+});
+
 test('mobile Hindi browsing, local empty state and protected destination after sign-in', async ({ page }) => {
   const failures = await localOnly(page);
   await page.setViewportSize({ width: 375, height: 820 });

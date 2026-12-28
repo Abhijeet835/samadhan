@@ -143,7 +143,7 @@ export default function MyActivityPage() {
                     <li key={`${issue._id}-${tab === 'supported' ? row.supportedAt : ''}`}>
                       <Link to={`/issues/${issue._id}`} className="surface-card-hover block p-4">
                         <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                          <StatusBadge status={issue.status} />
+                          {issue.exampleKey ? <span className="chip">{t('examples.badge')}</span> : <StatusBadge status={issue.status} />}
                           <CategoryBadge category={issue.category} />
                           {tab === 'supported' && row.isReporter && (
                             <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
@@ -153,9 +153,9 @@ export default function MyActivityPage() {
                         </div>
                         <p className="font-semibold text-slate-900">{issue.title}</p>
                         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                          <span className="tabular-nums">
+                          {!issue.exampleKey && <span className="tabular-nums">
                             {t('issues.supporters', { count: issue.supporterCount })}
-                          </span>
+                          </span>}
                           <span>{formatTxnDate(issue.createdAt, i18n.language)}</span>
                         </div>
                       </Link>

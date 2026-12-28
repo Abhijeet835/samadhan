@@ -952,6 +952,7 @@
     "PRIVATE_DETAILS": "Remove personal identifiers, account numbers and codes before continuing.",
     "AUTHORITY_SCOPE_INVALID": "Enter cities for local offices only. General contacts cannot be fallbacks.",
     "RESERVED_EMAIL": "Use your own email address. This domain is reserved for examples.",
+    "READ_ONLY_EXAMPLE": "Example complaints are read-only.",
     "PRACTICE_ONLY": "This test account is for practice bookings. Use a personal account for other actions."
   },
   "notFound": {
@@ -1410,9 +1411,14 @@
     "noRequest": "The reporter has not requested escalation.",
     "routing": "Check the official inbox and confirm the office handles this topic. A requested email may be queued as soon as the report is acknowledged and assigned."
   },
+  "examples": {
+    "title": "Example complaints",
+    "badge": "Example",
+    "notice": "These fictional complaints show how to describe a problem and ask for a specific fix. They do not count as reports or go to any office."
+  },
   "practice": {
     "title": "Test account",
-    "notice": "Only test providers and bookings. Use fictional details. Public posting is off.",
+    "notice": "You can try bookings and read example complaints. Use fictional details. Public posting is off.",
     "provider": "Only test accounts can see this listing. Try changing availability or managing a visit.",
     "visit": "This is a test visit. Nobody will arrive or collect payment.",
     "address": "Use a fictional address such as Test Gate A. No phone numbers are shared."

@@ -803,3 +803,23 @@ Local verification passed with 213 server tests, 29 client tests, ten browser jo
 3. Sign out and search for Mesra. Neither test listing should appear.
 
 Local verification passed with 214 server tests, 29 client tests, ten browser journeys, both startup checks and 14 smoke checks. The build, translation audit, accessibility lint, service worker check and secret scan passed.
+
+## Phase 13 · Bilingual example complaints
+
+**Completed 2026-12-28** in the local workspace.
+
+### Backend
+- [x] Added four read-only general complaints for the two practice consumers. The setup is transactional and repeatable. Public responses include just the example text and category, separately from real submissions, voting and outreach.
+
+### Frontend
+- [x] Added expandable English and Hindi examples below the feed. Practice consumers can read their own examples in My Activity.
+
+### Documentation
+- [x] Documented the optional examples field on the existing [issues API](API.md).
+
+### Manual test checklist
+1. Open /issues and expand the exam fee example. Check its description and requested outcome. Switch to Hindi and read the scholarship example.
+2. Filter for public policy and check the bus pass example. Switch to local reports and check the examples are hidden.
+3. In each practice consumer account, open /my-activity?tab=reported and check for two read-only examples.
+
+Local verification passed with 215 server tests, 29 client tests, 11 browser journeys, 14 smoke checks, both local startup checks, the client build and quality checks.

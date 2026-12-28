@@ -326,7 +326,10 @@ export async function listIssues(query) {
     supporters: { supporterCount: -1, createdAt: -1 },
   };
 
-  const [issues, total] = await Promise.all([
+  // Examples are opt-in reading material. They never contribute to results or pagination.
+  const includeExamples = query.includeExamples === 'true' && page === 1 && query.scope !== 'LOCAL'
+    && !q && !state && !city && !status && !resolvedOnly && !thresholdReached && !importance && !issueType;
+  const [issues, total, examples] = await Promise.all([
     Issue.find(filter)
       .sort({ ...(sortMap[sort] ?? sortMap.latest), _id: -1 })
       .skip((page - 1) * limit)
@@ -334,9 +337,15 @@ export async function listIssues(query) {
       .select('-reporterId -fundUtilization -reachBySource -__v')
       .lean(),
     Issue.countDocuments(filter),
+    includeExamples ? Issue.find({
+      isSample: true, scope: 'GENERAL', status: 'ACTIVE', outreachDemo: true, allowSocial: false,
+      exampleKey: { $type: 'string', $ne: '' }, ...(category ? { category: filter.category } : {}),
+    }).sort({ _id: 1 }).limit(4)
+      .select('-_id title titleHi category description descriptionHi desiredOutcome desiredOutcomeHi').lean() : [],
   ]);
 
   return {
+    ...(query.includeExamples === 'true' && { examples }),
     issues: lang ? issues.map((iss) => localizeIssue(iss, lang)) : issues,
     pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
   };
@@ -449,7 +458,7 @@ export async function getIssueDetail(issueId, viewer) {
   const windowDays = await getSetting('autoCloseDays');
   const escalation = await getEscalationSummary(issueId);
   const isPool = issue.issueType === 'POOL_FUNDS';
-  const canSupport = !!viewer && !isPool && !viewerSupport && SUPPORTABLE_STATUSES.includes(issue.status);
+  const canSupport = !!viewer && !issue.isSample && !isPool && !viewerSupport && SUPPORTABLE_STATUSES.includes(issue.status);
   if (!isAdmin) {
     if (issue.scope === 'GENERAL') delete issue.reporterId;
     else if (issue.reporterId) issue.reporterId = { name: toDisplayName(issue.reporterId.name) };
@@ -470,7 +479,7 @@ export async function getIssueDetail(issueId, viewer) {
       hasSupported: !!viewerSupport,
       autoCloseDays: windowDays,
       canSupport,
-      canEscalate: issue.scope === 'GENERAL' && !!viewer && reporterId === String(viewer.userId) &&
+      canEscalate: !issue.isSample && issue.scope === 'GENERAL' && !!viewer && reporterId === String(viewer.userId) &&
         !issue.reviewRequestedAt && SUPPORTABLE_STATUSES.includes(issue.status),
       canReopen:
         issue.status === 'RESOLVED' &&
@@ -504,6 +513,7 @@ export async function transitionIssue(issueId, newStatus, actor, note = '', reso
         throw new ApiError('Issue not found.', 404, 'ISSUE_NOT_FOUND');
       }
 
+      if (issue.exampleKey) throw new ApiError('Examples are read-only.', 409, 'READ_ONLY_EXAMPLE');
       validateTransition(issue, newStatus, actor, windowDays);
       note = note.trim();
       if (newStatus === 'REJECTED' && note.length < 10) {
@@ -738,7 +748,7 @@ export async function listMyIssues(userId, { page = 1, limit = 20 } = {}) {
       .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
-      .select('title titleHi scope topic reviewRequestedAt issueLang category issueType importance thresholdTarget fundingGoalPaise explosionTriggered status fundPaise supporterCount location resolution photos createdAt')
+      .select('title titleHi exampleKey scope topic reviewRequestedAt issueLang category issueType importance thresholdTarget fundingGoalPaise explosionTriggered status fundPaise supporterCount location resolution photos createdAt')
       .lean(),
     Issue.countDocuments(filter),
   ]);

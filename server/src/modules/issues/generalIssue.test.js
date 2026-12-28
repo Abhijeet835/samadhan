@@ -16,6 +16,7 @@ import { queueReviewedCampaign } from '../tiers/campaign.service.js';
 import { ensureDefaultSettings } from '../wallet/wallet.service.js';
 import { createTokenPayload, generateAccessToken } from '../../utils/jwt.util.js';
 import { flagIssue, supportIssue, transitionIssue } from './issue.service.js';
+import { provisionComplaintExamples } from '../../seed/complaintExamples.js';
 import { evaluateOutreach } from '../tiers/outreach.service.js';
 
 let db, owner, other, admin, actor, contact, local;
@@ -155,3 +156,47 @@ it.each([false, true])('never auto-publishes at target, social consent %s', asyn
   expect(await DispatchLog.countDocuments({ issueId: issue._id })).toBe(0);
   expect(evaluateOutreach(await Issue.findById(issue._id), { channel: 'N8N_WEBHOOK' })).toBe('REVIEW_REQUIRED');
 }, 12000);
+
+it('keeps curated examples separate from submissions, private seeds, votes and outreach', async () => {
+  const before = (await request(app).get('/api/issues')).body.data.pagination.total;
+  const people = await User.create([1, 2].map(i => ({
+    role: 'CONSUMER', isPractice: true, name: 'Test person ' + i,
+    email: 'practice' + i + '@testing.invalid', password: 'test-only',
+  })));
+  await Issue.create({ ...data, reporterId: owner._id, isSample: true, outreachDemo: true });
+  expect(await provisionComplaintExamples()).toBe(4);
+  expect(await provisionComplaintExamples()).toBe(0);
+  const examples = await Issue.find({ exampleKey: { $exists: true } });
+  expect(examples).toHaveLength(4);
+  for (const user of people) {
+    const mine = (await request(app).get('/api/issues/mine').set('Authorization', auth(user)).expect(200)).body.data;
+    expect(mine.issues.filter(x => x.exampleKey)).toHaveLength(2);
+  }
+  const feed = async query => (await request(app).get('/api/issues?' + query).expect(200)).body.data;
+  expect((await feed('')).examples).toBeUndefined();
+  const result = await feed('includeExamples=true&scope=GENERAL');
+  expect(result.examples).toHaveLength(4);
+  expect((await feed('includeExamples=true')).pagination.total).toBe(before);
+  expect(result.issues.every(row => !row.isSample)).toBe(true);
+  for (const item of result.examples) {
+    expect(Object.keys(item).sort()).toEqual(['category', 'description', 'descriptionHi', 'desiredOutcome', 'desiredOutcomeHi', 'title', 'titleHi']);
+    expect(item.titleHi).toMatch(/[अ-ह]/);
+  }
+  expect((await feed('includeExamples=true&category=EDUCATION_ADMIN')).examples).toHaveLength(1);
+  for (const query of ['scope=LOCAL', 'page=2', 'q=portal', 'resolvedOnly=true']) {
+    expect((await feed('includeExamples=true&' + query)).examples).toHaveLength(0);
+  }
+  const sample = examples[0];
+  const reporter = people.find(u => u._id.equals(sample.reporterId));
+  const path = '/api/issues/' + sample._id;
+  await request(app).get(path).expect(404);
+  const detail = (await request(app).get(path).set('Authorization', auth(reporter)).expect(200)).body.data;
+  expect(detail.viewer).toMatchObject({ canSupport: false, canEscalate: false });
+  await expect(transitionIssue(sample._id, 'ACKNOWLEDGED', actor)).rejects.toMatchObject({ code: 'READ_ONLY_EXAMPLE' });
+  await request(app).post(path + '/support').set('Authorization', auth(owner))
+    .send({ idempotencyKey: crypto.randomUUID() }).expect(404);
+  const filter = { issueId: { $in: examples.map(x => x._id) } };
+  expect(await IssueUpdate.countDocuments(filter)).toBe(4);
+  expect(await DispatchLog.countDocuments(filter)).toBe(0);
+  expect(await SocialPost.countDocuments(filter)).toBe(0);
+});

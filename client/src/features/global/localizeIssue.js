@@ -9,6 +9,8 @@ export function pickIssueText(issue, lang) {
     ...issue,
     title: issue.titleHi || issue.title,
     description: issue.descriptionHi || issue.description,
+    topic: issue.topicHi || issue.topic,
+    desiredOutcome: issue.desiredOutcomeHi || issue.desiredOutcome,
     location: issue.location
       ? {
           ...issue.location,

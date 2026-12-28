@@ -77,7 +77,7 @@ export default function IssueDetailPage() {
           <div className="flex flex-wrap items-center gap-3">
             <CategoryIcon category={issue.category} />
             <CategoryBadge category={issue.category} />
-            <StatusBadge status={issue.status} />
+            {issue.exampleKey ? <span className="chip">{t('examples.badge')}</span> : <StatusBadge status={issue.status} />}
           </div>
           <h1 className="section-title text-balance">{issue.title}</h1>
           <p className="text-sm text-muted-foreground">
@@ -88,7 +88,7 @@ export default function IssueDetailPage() {
             <h2 className="font-bold text-primary">{issue.topic}</h2>
             <p className="font-semibold">{t('general.outcome')}</p>
             <p className="whitespace-pre-line">{issue.desiredOutcome}</p>
-            <p className="border-t pt-2 text-xs">{issue.allowSocial ? t('general.socialYes') : t('general.socialNo')}</p>
+            {!issue.exampleKey && <p className="border-t pt-2 text-xs">{issue.allowSocial ? t('general.socialYes') : t('general.socialNo')}</p>}
           </div>}
           {issue.photos?.length > 0 && <div className="flex flex-wrap gap-3">
             {issue.photos.map(url => (
@@ -101,7 +101,9 @@ export default function IssueDetailPage() {
             <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-primary" />{place}
           </p>}
         </article>
-        <div className="min-w-0 space-y-5 lg:col-start-2 lg:row-span-2">
+        {issue.exampleKey ? (
+          <p className="quiet-panel text-sm leading-relaxed lg:col-start-2 lg:row-span-2">{t('examples.notice')}</p>
+        ) : <div className="min-w-0 space-y-5 lg:col-start-2 lg:row-span-2">
           {visible && general && <GeneralIssuePanel key={issue._id} issue={issue} viewer={viewer} escalation={escalation} reload={reload} />}
           <SupportPanel key={issue._id} issue={issue} viewer={viewer} onSupported={applySupport} onReload={reload} />
           {visible && <EscalationCard escalation={escalation} language={i18n.language} />}
@@ -109,14 +111,14 @@ export default function IssueDetailPage() {
             <summary className="cursor-pointer font-semibold text-primary">{t('support.supportersTitle')} ({issue.supporterCount})</summary>
             <SupportersList key={issue._id + '-' + issue.supporterCount} issueId={issue._id} />
           </details>}
-        </div>
+        </div>}
         <div className="min-w-0 space-y-5">
           {visible && <ResolutionCard issue={issue} viewer={viewer} onReload={reload} />}
           <section className="quiet-panel">
             <h2 className="mb-5 font-display text-2xl font-semibold">{t('issues.detail.timelineTitle')}</h2>
             <Timeline updates={updates} />
           </section>
-          {(viewer.isAdmin || viewer.isReporter) && <TransitionPanel issue={issue} viewer={viewer} onTransition={handleTransition} />}
+          {!issue.exampleKey && (viewer.isAdmin || viewer.isReporter) && <TransitionPanel issue={issue} viewer={viewer} onTransition={handleTransition} />}
           {!general && <Suspense fallback={<div className="h-[220px] animate-pulse rounded-xl bg-muted" />}>
             <IssueLocationMap issue={issue} />
           </Suspense>}
