@@ -846,3 +846,5 @@ Local verification passed with 215 server tests, 29 client tests, 12 browser jou
 Local verification passed with 215 server tests, 30 client tests, 13 browser journeys, both startup checks and 14 smoke checks. Translation, accessibility, production build, offline asset and secret checks passed. The optional graphics bundle emits a size warning and is excluded from precaching.
 
 GitHub's first run returned a 409 while setting up unrelated streetlight reports for a lifecycle test. Replaced the random test coordinates with points about 540 metres apart. The targeted rejection test passes, and the production duplicate detector is unchanged.
+
+The next browser run opened the admin dispatch view before the preview was ready. The single-issue log now refreshes up to four times when empty, pending or sending. Changing filters or leaving the view cancels those reads. The browser test supplies an empty first response and then checks the actual preview. For a manual check, use the isolated preview, acknowledge an eligible issue and immediately open its delivery log. The preview should appear without sending a message or reloading the page.

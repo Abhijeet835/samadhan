@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
@@ -48,28 +48,49 @@ function DispatchLogTab() {
   const [error, setError] = useState(false);
   const [preview, setPreview] = useState(null);
   const [retryingId, setRetryingId] = useState(null);
+  const pending = useRef(null);
+  const timer = useRef(null);
 
-  const load = useCallback(async (page = 1, append = false) => {
-    if (!append) setLoading(true);
+  const load = useCallback(async function readLog(page = 1, append = false, attempt = 0) {
+    clearTimeout(timer.current);
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    if (!append && !attempt) setLoading(true);
     setError(false);
     try {
       const res = await api.get('/admin/dispatch', {
+        signal: controller.signal,
         params: { page, limit: 20, issueId: issueId || undefined, ...(statusFilter ? { status: statusFilter } : {}) },
       });
-      setRows((prev) => (append ? [...prev, ...res.data.rows] : res.data.rows));
+      if (controller.signal.aborted) return;
+      const { rows } = res.data;
+      setRows((prev) => (append ? [...prev, ...rows] : rows));
       setPagination(res.data.pagination);
+      // Approval can finish before the worker creates or settles the delivery.
+      // Only re-read this report's log. Never initiate a send from a refresh.
+      const waiting = !rows.length || rows.some(row => ['PENDING', 'SENDING'].includes(row.status));
+      if (issueId && page === 1 && !statusFilter && waiting && attempt < 4) {
+        timer.current = setTimeout(() => readLog(1, false, attempt + 1), 600 * 2 ** attempt);
+      }
     } catch {
-      setError(true);
+      if (!controller.signal.aborted && !attempt) setError(true);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [statusFilter, issueId]);
 
   useEffect(() => {
     load(1);
+    return () => {
+      clearTimeout(timer.current);
+      pending.current?.abort();
+    };
   }, [load]);
 
   async function retry(row) {
+    clearTimeout(timer.current);
+    pending.current?.abort();
     setRetryingId(row._id);
     try {
       const res = await api.post(`/admin/dispatch/${row._id}/retry`);

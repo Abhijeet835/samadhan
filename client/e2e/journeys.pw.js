@@ -90,8 +90,15 @@ test('report, merge a duplicate, gather support and review before outreach', asy
   await admin.locator('#transition-note').fill('Checked the public landmark and the location.');
   await button(admin, 'Update status').click();
   await expect(admin.getByText('Checked the public landmark and the location.')).toBeVisible();
+  // Reproduce the gap between acknowledgement and background delivery.
+  let reads = 0;
+  await admin.route('**/api/admin/dispatch?*', route => {
+    if (++reads > 1) return route.fallback();
+    return route.fulfill({ json: { success: true, data: { rows: [], pagination: { page: 1, totalPages: 1 } } } });
+  });
   await admin.goto('/admin/dispatch?issueId=' + id);
   await expect(admin.locator('main li').getByText('Preview only', { exact: true })).toBeVisible();
+  expect(reads).toBeGreaterThan(1);
   await admin.goto('/admin/social?issueId=' + id);
   await expect(admin.locator('main li').filter({ hasText: 'Preview only' })).toHaveCount(5);
   await expect(admin.locator('main li').filter({ hasText: 'WhatsApp' })).toContainText('Draft');
