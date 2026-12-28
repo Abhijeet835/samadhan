@@ -57,9 +57,9 @@ export default function Navbar() {
   ];
 
   return (
-    <header className="sticky top-0 z-[1000] border-b border-[#183b31]/10 bg-[#fffdf8]/95 backdrop-blur-lg">
-      <div className="wrap flex h-16 items-center justify-between gap-2 sm:h-[76px]">
-        <Logo className="shrink-0" />
+    <header className="sticky top-0 z-[1000] border-b border-[#183b31]/10 bg-white/95 backdrop-blur-lg">
+      <div className="wrap flex h-16 items-center justify-between gap-2 max-[380px]:gap-1 max-[380px]:px-3 sm:h-[76px]">
+        <Logo className="shrink-0 max-[359px]:[&>span]:text-lg max-[359px]:[&>img]:w-7" />
         <nav aria-label={t('nav.main')} className="hidden items-stretch gap-6 self-stretch lg:flex xl:gap-9">
           {mainLinks.map(([to, key]) => (
             <NavLink key={key} to={to} end={to === '/'}
@@ -70,7 +70,7 @@ export default function Navbar() {
           ))}
         </nav>
         <div className="flex items-center gap-0.5 sm:gap-2">
-          <LanguageToggle />
+          <LanguageToggle className="max-[359px]:px-1 max-[359px]:[&>svg]:hidden" />
           <span className="mx-1 hidden h-5 w-px bg-border sm:block" />
           {loading ? <div className="w-10 sm:w-20" /> : isAuthenticated ? (
             <>
@@ -83,7 +83,7 @@ export default function Navbar() {
             <>
               <Link to="/login" className="hidden rounded-md px-3 py-2 text-sm font-semibold text-primary hover:underline sm:block">{t('nav.login')}</Link>
               <Button asChild size="sm" className="hidden sm:inline-flex"><Link to="/register">{t('nav.register')}</Link></Button>
-              <Link to="/login" className="rounded-full bg-primary px-3 py-2 text-xs font-bold text-white sm:hidden">{t('nav.login')}</Link>
+              <Link to="/login" className="whitespace-nowrap rounded-full bg-primary px-3 py-2 text-xs font-bold text-white sm:hidden">{t('nav.login')}</Link>
             </>
           )}
           <div className={cn('relative', !isAuthenticated && 'lg:hidden')} ref={menu}>

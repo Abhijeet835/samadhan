@@ -59,6 +59,7 @@ function LocateControl({ onLocate }) {
 export default function GlobalMap({ category, status, minTier, center }) {
   const { t, i18n } = useTranslation();
   const lang = currentLang(i18n.language);
+  const markerTitle = issue => lang === 'hi' && issue.titleHi ? issue.titleHi : issue.title;
   const [items, setItems] = useState([]);
   const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState(false);
@@ -92,7 +93,7 @@ export default function GlobalMap({ category, status, minTier, center }) {
       abortRef.current = controller;
       try {
         const res = await api.get('/issues/map', {
-          params: { ...bbox, limit: 200, lang, ...(category ? { category } : {}), ...(status ? { status } : {}), ...(minTier ? { minTier } : {}) },
+          params: { ...bbox, limit: 200, ...(category ? { category } : {}), ...(status ? { status } : {}), ...(minTier ? { minTier } : {}) },
           signal: controller.signal,
         });
         if (controller.signal.aborted) return;
@@ -107,7 +108,7 @@ export default function GlobalMap({ category, status, minTier, center }) {
         if (!controller.signal.aborted) setLoading(false);
       }
     }, 280);
-  }, [category, status, minTier, lang, attempt]);
+  }, [category, status, minTier, attempt]);
 
   useEffect(() => () => { abortRef.current?.abort(); clearTimeout(timerRef.current); }, []);
 
@@ -134,7 +135,7 @@ export default function GlobalMap({ category, status, minTier, center }) {
             <Marker
               key={issue._id}
               position={toLatLng(issue.coordinates)}
-              icon={issuePin(issue.category, { tier: issue.explosionTriggered ? Math.max(1, issue.tier || 1) : issue.tier, label: issue.title })}
+              icon={issuePin(issue.category, { tier: issue.explosionTriggered ? Math.max(1, issue.tier || 1) : issue.tier, label: markerTitle(issue) })}
               eventHandlers={{ click: () => setSelected(issue) }}
             />
           ))}
@@ -155,7 +156,7 @@ export default function GlobalMap({ category, status, minTier, center }) {
       </div>
 
       {selected && (
-        <div className="fixed inset-x-0 bottom-16 z-[60] mx-auto max-w-md rounded-t-2xl bg-white p-4 shadow-2xl ring-1 ring-slate-200 sm:absolute sm:bottom-3 sm:left-3 sm:right-auto sm:w-80 sm:rounded-2xl" role="dialog" aria-label={selected.title}>
+        <div className="fixed inset-x-0 bottom-16 z-[60] mx-auto max-w-md rounded-t-2xl bg-white p-4 shadow-2xl ring-1 ring-slate-200 sm:absolute sm:bottom-3 sm:left-3 sm:right-auto sm:w-80 sm:rounded-2xl" role="dialog" aria-label={markerTitle(selected)}>
           <div className="flex items-start justify-between gap-2">
             <div className="flex flex-wrap gap-1.5">
               <CategoryBadge category={selected.category} />
@@ -165,8 +166,8 @@ export default function GlobalMap({ category, status, minTier, center }) {
             <button type="button" onClick={() => setSelected(null)} className="text-slate-400 hover:text-slate-700" aria-label={t('common.close')}>✕</button>
           </div>
           {selected.photo && <img src={selected.photo} alt="" className="mt-2 h-28 w-full rounded-lg object-cover" />}
-          <p className="mt-2 font-semibold text-slate-900">{selected.title}</p>
-          <p className="text-xs text-slate-500">{selected.city}</p>
+          <p className="mt-2 font-semibold text-slate-900">{markerTitle(selected)}</p>
+          <p className="text-xs text-slate-500">{lang === 'hi' && selected.cityHi ? selected.cityHi : selected.city}</p>
           <p className="mt-1 text-sm font-bold text-slate-900 tabular-nums">
             <span className="ml-1 text-xs font-normal text-slate-500">{t('issues.supporters', { count: selected.supporterCount })}</span>
           </p>

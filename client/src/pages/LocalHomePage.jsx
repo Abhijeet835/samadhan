@@ -103,10 +103,11 @@ export default function LocalHomePage() {
 
   return (
     <>
-      <header className="border-b bg-[#edf3e9]">
-        <div className="wrap py-6 sm:py-11">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
+      <header className="border-b bg-gradient-to-br from-[#fff3de] via-[#fff9ef] to-[#e3f6ef]">
+        <div className="wrap py-6 sm:py-8">
+          <div className="flex flex-wrap items-center gap-4">
+            <img src="/toolbox.webp" width="114" height="114" alt="" className="hidden w-28 lg:block" />
+            <div className="flex-1 basis-[19rem]">
               <p className="kicker"><Store size={16} />{t('local.eyebrow')}</p>
               <h1 className="section-title mt-2.5">{t('local.title')}</h1>
               <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted-foreground sm:text-base">{t('local.subtitle')}</p>
@@ -224,7 +225,20 @@ export default function LocalHomePage() {
             <HelperMap items={result.items} location={location} radiusKm={radiusKm} />
           </Suspense>
         ) : (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+          <div className={`grid grid-cols-1 gap-4 md:grid-cols-2 ${result.items.length > 2 ? 'lg:grid-cols-3' : ''}`}>
+            {result.items.length === 1 && (
+              <aside className="order-last rounded-2xl border border-teal-100 bg-[#ecf8f3] p-6">
+                <h3 className="text-xl font-bold tracking-tight">{t('home.bookingTips')}</h3>
+                <ul className="mt-4 space-y-3 text-sm leading-relaxed">
+                  {['coverage', 'visit', 'cost'].map((key, i) => (
+                    <li key={key} className="flex gap-3">
+                      <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-white text-xs font-bold text-primary">{i + 1}</span>
+                      {t(`home.${key}`)}
+                    </li>
+                  ))}
+                </ul>
+              </aside>
+            )}
             {result.items.map(helper => <HelperCard key={helper._id} helper={helper} category={category} />)}
           </div>
         )}

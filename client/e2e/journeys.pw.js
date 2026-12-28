@@ -197,6 +197,24 @@ test('an example owner can read the outcome without being offered a resolution f
   expect(failures).toEqual([]);
 });
 
+test('reduced motion avoids the 3D download and keeps the general complaint destination through login', async ({ page }) => {
+  const failures = await localOnly(page);
+  const requests = [];
+  page.on('request', req => { if (/\/stage[.-]/.test(req.url())) requests.push(req.url()); });
+  await page.goto('/');
+  await expect(page.locator('.town-poster')).toBeVisible();
+  await expect(page.locator('.town-controls')).toHaveCount(0);
+  await expect(page.locator('.shortcuts a')).toHaveCount(3);
+  await page.locator('.shortcut-general').click();
+  await expect(page).toHaveURL(/\/login/);
+  await page.locator('input[name=email]').fill('consumer@samadhan.local');
+  await page.locator('input[name=password]').fill('Demo@12345');
+  await submit(page).click();
+  await expect(page).toHaveURL(/\/report\?scope=GENERAL/);
+  expect(requests).toEqual([]);
+  expect(failures).toEqual([]);
+});
+
 test('mobile Hindi browsing, local empty state and protected destination after sign-in', async ({ page }) => {
   const failures = await localOnly(page);
   await page.setViewportSize({ width: 375, height: 820 });

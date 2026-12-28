@@ -34,7 +34,7 @@ export function CategoryIcon({ category }) {
   );
 }
 
-export default function IssueCard({ issue: rawIssue }) {
+export default function IssueCard({ issue: rawIssue, featured = false }) {
   const { t, i18n } = useTranslation();
   const [failedPhoto, setFailedPhoto] = useState(false);
   const issue = pickIssueText(rawIssue, i18n.language);
@@ -43,10 +43,10 @@ export default function IssueCard({ issue: rawIssue }) {
   const resolved = ['RESOLVED', 'CLOSED'].includes(issue.status);
   const count = issue.supporterCount ?? 0;
   const target = issue.thresholdTarget;
-  const showTarget = !resolved && issue.status !== 'REJECTED' && target > 0 && issue.issueType !== 'POOL_FUNDS';
+  const showTarget = !general && !resolved && issue.status !== 'REJECTED' && target > 0 && issue.issueType !== 'POOL_FUNDS';
   const photo = issue.photos?.[0];
   return (
-    <Link to={`/issues/${issue._id}`} className="surface-card-hover group flex min-w-0 flex-col p-5 sm:p-[22px]">
+    <Link to={`/issues/${issue._id}`} className={cn('surface-card-hover group flex min-w-0 flex-col p-5 sm:p-[22px]', featured && 'issue-feature')}>
       <div className="flex items-center gap-3">
         {photo && !failedPhoto ? (
           <img src={photo} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailedPhoto(true)}
@@ -62,6 +62,7 @@ export default function IssueCard({ issue: rawIssue }) {
       {place && <p className="mb-5 flex items-center gap-1.5 text-sm text-muted-foreground">
         {general ? <Landmark size={15} className="shrink-0" aria-hidden="true" /> : <MapPin size={15} className="shrink-0" aria-hidden="true" />}<span className="truncate">{place}</span>
       </p>}
+      {featured && general && !resolved && !issue.reviewRequestedAt && <p className="mb-4 max-w-xl text-sm leading-relaxed text-muted-foreground">{t('home.reviewHint')}</p>}
       <div className="mt-auto pt-2">
         {showTarget && <div className="mb-3 h-1.5 overflow-hidden rounded-full bg-[#e8eee9]" aria-hidden="true">
           <div className="h-full rounded-full bg-[#248365]" style={{ width: `${Math.min(100, count * 100 / target)}%` }} />

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, BadgeCheck, BriefcaseBusiness, CheckCircle2, Clock3, UsersRound } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, BadgeCheck, BriefcaseBusiness, CheckCircle2, Clock3, UsersRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import Hero from '@/components/landing/Hero';
@@ -24,13 +24,37 @@ const services = [
   ['PACKERS_MOVERS', 'bg-[#f9edd1] text-[#8b5414]'],
 ];
 
+const shortcuts = [
+  ['map', '/map', 'map'],
+  ['general', '/report?scope=GENERAL', 'conversation'],
+  ['activity', '/my-activity', 'checklist'],
+];
+
+function Shortcuts() {
+  const { t } = useTranslation();
+  return (
+    <nav className="wrap shortcuts" aria-label={t('home.paths')}>
+      {shortcuts.map(([key, href, art]) => (
+        <Link key={key} to={href} className={'shortcut shortcut-' + key}>
+          <img alt="" src={'/' + art + '.webp'} width="96" height="96" />
+          <span className="min-w-0">
+            <span className="shortcut-title">{t(`home.${key}Head`)}</span>
+            <span className="shortcut-copy">{t(`home.${key}Body`)}</span>
+          </span>
+          <ArrowUpRight size={18} aria-hidden="true" />
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
 function Board() {
   const { t } = useTranslation();
   const [active, setActive] = useState('latest');
   const feed = useIssuesFeed({ ...sections[active].params, limit: 3 });
   const link = `/issues?${new URLSearchParams(sections[active].params)}`;
   return (
-    <section className="wrap py-10 sm:py-14" aria-labelledby="board-title">
+    <section className="wrap py-10 sm:py-12" aria-labelledby="board-title">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <h2 id="board-title" className="section-title">{t('home.board')}</h2>
         <div className="order-last flex w-full flex-wrap gap-2 text-sm lg:order-none lg:ml-auto lg:mr-6 lg:w-auto" role="group" aria-label={t('issues.feed.sortLabel')}>
@@ -56,6 +80,7 @@ export default function LandingPage() {
   return (
     <>
       <Hero />
+      <Shortcuts />
       <Board />
       <section className="border-y border-border/60 bg-[#eef3ea] py-10 sm:py-14" aria-labelledby="services-title">
         <div className="wrap">

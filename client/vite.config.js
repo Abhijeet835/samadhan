@@ -34,6 +34,8 @@ export default defineConfig({
       workbox: {
         cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,svg,png,webp,woff2}'],
+        // The poster works offline. Only download the 3D renderer when the scene is active.
+        globIgnores: ['**/stage-*.js', '**/neighbourhood.webp'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//, /^\/i\//],
         runtimeCaching: [

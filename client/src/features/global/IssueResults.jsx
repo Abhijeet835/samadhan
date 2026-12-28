@@ -24,8 +24,8 @@ export default function IssueResults({ feed, clear, size = 3 }) {
     </div>
   );
   return (
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 lg:gap-5">
-      {issues.map((issue) => <IssueCard key={issue._id} issue={issue} />)}
+    <div className={`grid grid-cols-1 gap-4 lg:gap-5 ${issues.length > 1 ? 'md:grid-cols-2' : ''} ${issues.length > 2 ? 'lg:grid-cols-3' : ''}`}>
+      {issues.map((issue) => <IssueCard key={issue._id} issue={issue} featured={issues.length === 1} />)}
     </div>
   );
 }

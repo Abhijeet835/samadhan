@@ -366,9 +366,20 @@ describe('Bilingual EN/HI separation & shared Global access for Providers', () =
         titleHi: 'बस स्टैंड के पास नाली जाम की समस्या',
         descriptionHi: 'बस टर्मिनल के बाहर बरसाती नाली बंद होने से रोज़ाना जलभराव की समस्या रहती है।',
         language: 'en',
-        location: { coordinates: [77.82, 12.84], address: 'Terminal Gate 2', city: 'Jaipur', state: 'Rajasthan', pincode: '302001' },
+        location: { coordinates: [77.82, 12.84], address: 'Terminal Gate 2', city: 'Jaipur', cityHi: 'जयपुर', state: 'Rajasthan', pincode: '302001' },
       }));
     expect(bilingualRes.status).toBe(201);
+
+    // Unfiltered requests include both languages without duplicating pins or totals.
+    const pins = (await request(app).get('/api/issues/map').expect(200)).body.data.items;
+    const ids = [enOnlyRes, hiOnlyRes, bilingualRes].map(res => res.body.data.issue._id);
+    expect(pins.filter(pin => ids.includes(pin._id))).toHaveLength(3);
+    expect(pins.find(pin => pin._id === ids[2])).toMatchObject({
+      title: 'Bilingual drainage blockade near Bus Stand', titleHi: 'बस स्टैंड के पास नाली जाम की समस्या',
+      city: 'Jaipur', cityHi: 'जयपुर',
+    });
+    const { areas } = (await request(app).get('/api/issues/stats/locations?state=Rajasthan').expect(200)).body.data;
+    expect(areas).toContainEqual(expect.objectContaining({ city: 'Jaipur', cityHi: 'जयपुर', total: 1 }));
 
     const enFeed = await request(app).get('/api/issues?lang=en&limit=50');
     expect(enFeed.status).toBe(200);

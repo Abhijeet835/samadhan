@@ -78,9 +78,10 @@ export default function IssuesPage() {
   };
   const clear = () => setSearch({});
   return (
-    <div className="wrap py-9 sm:py-12">
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
+    <div className="wrap py-7 sm:py-10">
+      <div className="section-band mb-5 flex flex-wrap items-center gap-4">
+        <img width="100" height="100" alt="" src="/conversation.webp" className="hidden w-24 shrink-0 sm:block" />
+        <div className="flex-1 basis-[18rem]">
           <h1 className="section-title">{t('issues.feed.title')}</h1>
           <p className="mt-2 text-muted-foreground">{t('issues.feed.subtitle')}</p>
         </div>

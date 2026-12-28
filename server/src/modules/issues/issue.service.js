@@ -411,6 +411,7 @@ export async function getIssuesMap({ west, south, east, north, category, status,
     return {
       _id: d._id,
       title: d.title,
+      titleHi: d.titleHi,
       category: d.category,
       issueType: d.issueType || 'SOCIAL_EXPLOSION',
       status: d.status,
@@ -420,6 +421,7 @@ export async function getIssuesMap({ west, south, east, north, category, status,
       supporterCount: d.supporterCount,
       coordinates: d.location?.coordinates,
       city: d.location?.city ?? '',
+      cityHi: d.location?.cityHi,
       photo: d.photos?.[0] ? cloudinaryThumb(d.photos[0]) : null,
     };
   });
@@ -853,6 +855,7 @@ export async function getLocationStats({ state, lang } = {}) {
             city: lang === 'hi' ? { $ifNull: ['$location.cityHi', '$location.city'] } : '$location.city',
             cityEn: '$location.city',
           },
+          cityHi: { $max: '$location.cityHi' },
           total: { $sum: 1 },
           resolved: { $sum: { $cond: [{ $in: ['$status', ['RESOLVED', 'CLOSED']] }, 1, 0] } },
           thresholdReached: { $sum: { $cond: [{ $eq: ['$explosionTriggered', true] }, 1, 0] } },
@@ -922,6 +925,7 @@ export async function getLocationStats({ state, lang } = {}) {
     .map((a) => ({
       state: a._id.state || 'Other',
       city: a._id.city,
+      cityHi: a.cityHi ?? undefined,
       total: a.total,
       resolved: a.resolved,
       thresholdReached: a.thresholdReached,

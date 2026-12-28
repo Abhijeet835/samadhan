@@ -127,6 +127,8 @@ beforeAll(async () => {
     replSet: { count: 1, storageEngine: 'wiredTiger' },
   });
   await mongoose.connect(replSet.getUri());
+  // Match server startup. Concurrent upserts need the unique platform index in place.
+  await SocialPost.init();
   await ensureDefaultSettings();
   await Settings.updateOne({ key: 'socialPublishMode' }, { $set: { value: 'REVIEW' } }, { upsert: true });
 });
@@ -224,6 +226,7 @@ describe('template fallback and bundle generation', () => {
 
     const count = await SocialPost.countDocuments({ issueId: issue._id, tier: 1 });
     expect(count).toBe(6);
+    expect(await SocialPost.distinct('platform', { issueId: issue._id, tier: 1 })).toHaveLength(6);
   });
 
   it('creates separate post sets for tier 1 and tier 2', async () => {

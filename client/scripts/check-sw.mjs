@@ -18,6 +18,8 @@ const manifest = sw.match(/precacheAndRoute\(\s*\[([\s\S]*?)\]\s*[,)]/)?.[1] || 
 const precache = [...manifest.matchAll(/(?:\burl|["']url["'])\s*:\s*["']([^"']+)["']/g)].map(m => m[1]);
 if (!precache.some(url => /(^|\/)index\.html$/.test(url))) failures.push('missing index.html or unreadable manifest');
 if (!precache.some(url => /\.js$/.test(url))) failures.push('no JS entry in precache');
+if (!precache.includes('community.webp')) failures.push('missing offline neighbourhood poster');
+if (precache.some(url => /\/stage-.*\.js$/.test(url))) failures.push('optional 3D renderer is precached');
 if (precache.some(url => /^\/?(?:api|i)(?:\/|$)/.test(new URL(url, 'https://local.test').pathname))) {
   failures.push('precache contains an API or share URL');
 }

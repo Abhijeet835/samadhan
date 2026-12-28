@@ -69,13 +69,13 @@ export function AccountForm({ register = false }) {
   return (
     <div className="wrap max-w-[1120px] py-7 sm:py-12">
       <div className="grid overflow-hidden rounded-[26px] border bg-white shadow-soft md:grid-cols-[.9fr_1fr]">
-        <aside className="hidden flex-col justify-between bg-[#fff4de] md:flex">
+        <aside className="hidden flex-col justify-between bg-gradient-to-br from-[#f8fbec] to-[#cdf2ee] md:flex">
           <div className="p-9 lg:p-12">
             <p className="kicker">{t('auth.side.label')}</p>
             <h2 className="mt-4 font-display text-4xl font-semibold leading-[1.08] tracking-tight text-primary lg:text-5xl">{t('auth.side.heading')}</h2>
             <p className="mt-5 max-w-sm leading-relaxed text-[#38574b]">{t('auth.side.body')}</p>
           </div>
-          <img className="h-60 w-full object-cover object-[70%_60%] [mask-image:linear-gradient(transparent,black_16%)] lg:h-80" alt="" src="/neighbourhood.webp" />
+          <img className="mx-auto mb-7 w-[94%] object-contain drop-shadow-xl" alt="" src="/community.webp" />
         </aside>
         <div className="my-auto p-5 py-8 sm:p-9 lg:p-12">
           <h1 className="section-title">{t(`auth.${view}.title`)}</h1>

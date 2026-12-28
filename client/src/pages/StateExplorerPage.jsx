@@ -33,23 +33,21 @@ export default function StateExplorerPage() {
     let active = true;
     setLoading(true);
     setError(false);
-    Promise.allSettled([
-      api.get('/issues/stats/locations', { params: { lang, ...(selectedState ? { state: selectedState } : {}) } }),
-      api.get('/issues/stats/partners', { params: { lang } }),
-    ]).then(([locRes, partnerRes]) => {
-      if (!active) return;
-      if (locRes.status === 'fulfilled') {
-        setData(locRes.value.data);
-      } else {
-        setError(true);
-      }
-      if (partnerRes.status === 'fulfilled') {
-        setPartners(partnerRes.value.data.partners ?? []);
-      }
-      setLoading(false);
-    });
+    api.get('/issues/stats/locations', { params: selectedState ? { state: selectedState } : {} })
+      .then(res => { if (active) setData(res.data); })
+      .catch(() => { if (active) setError(true); })
+      .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [selectedState, reloadTick, lang]);
+  }, [selectedState, reloadTick]);
+
+  useEffect(() => {
+    // Partners use lang only to translate names, independently of the location totals.
+    const controller = new AbortController();
+    api.get('/issues/stats/partners', { params: { lang }, signal: controller.signal })
+      .then(res => { if (!controller.signal.aborted) setPartners(res.data.partners ?? []); })
+      .catch(() => { if (!controller.signal.aborted) setPartners([]); });
+    return () => controller.abort();
+  }, [reloadTick, lang]);
 
   const overview = data?.overview;
   const states = data?.states?.length ? data.states : FALLBACK_STATES;
@@ -177,7 +175,7 @@ export default function StateExplorerPage() {
                   {areas.map((a) => (
                     <li key={`${a.state}-${a.city}`} className="flex items-center justify-between py-2.5 text-sm">
                       <div>
-                        <p className="font-semibold text-slate-800">{a.city}</p>
+                        <p className="font-semibold text-slate-800">{lang === 'hi' && a.cityHi ? a.cityHi : a.city}</p>
                         <p className="text-xs text-slate-400">{getStateLabel(a.state, i18n.language)}</p>
                       </div>
                       <div className="text-right text-xs">

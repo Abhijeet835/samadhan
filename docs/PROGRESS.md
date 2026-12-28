@@ -823,3 +823,24 @@ Local verification passed with 214 server tests, 29 client tests, ten browser jo
 3. In each practice consumer account, open /my-activity?tab=reported and check for two read-only examples. Check that each shows the requested outcome without a resolution form.
 
 Local verification passed with 215 server tests, 29 client tests, 12 browser journeys, 14 smoke checks, both local startup checks, the client build and quality checks.
+
+## Phase 14 · Interactive neighbourhood and pilot review
+
+**Completed 2026-12-28** in the local workspace.
+
+### Frontend
+- [x] Built a rotating 3D neighbourhood with pause, keyboard and drag controls. The poster is available offline and for reduced motion. The renderer is loaded separately.
+- [x] Added illustrated shortcuts and single-result views, clarified general review eligibility and booking expectations, and kept report visibility independent of interface language.
+
+### Backend
+- [x] Returned optional Hindi map and area labels and tested bilingual counts. Aligned social draft concurrency tests with the database index readiness check used on startup.
+
+### Documentation
+- [x] Updated [API details](API.md) and added the [pilot review and internship walkthrough](PILOT.md). Proposed business rules remain separate from implemented behaviour.
+
+### Manual test checklist
+1. Rotate the scene using drag and the keyboard. Pause and resume it. Enable reduced motion and check the still version and navigation.
+2. Change from English to Hindi on the feed and compare the same report IDs and totals. Open the general complaint shortcut and check that sign-in preserves the destination.
+3. Check that one provider shows booking guidance and one complaint gets the full row. Confirm mobile navigation fits a 320 px screen.
+
+Local verification passed with 215 server tests, 30 client tests, 13 browser journeys, both startup checks and 14 smoke checks. Translation, accessibility, production build, offline asset and secret checks passed. The optional graphics bundle emits a size warning and is excluded from precaching.

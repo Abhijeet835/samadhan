@@ -7,14 +7,12 @@ import { Button } from '@/components/ui/button';
 import IssueCard from '@/features/global/IssueCard';
 import { useIssueMeta } from '@/features/global/useIssueMeta';
 import { ISSUE_CATEGORIES } from '@/features/global/constants';
-import { currentLang } from '@/features/global/localizeIssue';
 
 const inputClass =
   'rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-transparent focus:ring-2 focus:ring-primary';
 
 export default function TrendingPage() {
-  const { t, i18n } = useTranslation();
-  const lang = currentLang(i18n.language);
+  const { t } = useTranslation();
   const meta = useIssueMeta();
   const categoryOptions = meta?.categories?.length ? meta.categories : ISSUE_CATEGORIES;
   const [issues, setIssues] = useState([]);
@@ -37,7 +35,7 @@ export default function TrendingPage() {
     try {
       const res = await api.get('/issues/trending', {
         signal: controller.signal,
-        params: { page, limit: 12, lang, ...(category ? { category } : {}), ...(city.trim() ? { city: city.trim() } : {}) },
+        params: { page, limit: 12, ...(category ? { category } : {}), ...(city.trim() ? { city: city.trim() } : {}) },
       });
       if (controller.signal.aborted) return;
       setIssues((prev) => (append ? [...prev, ...res.data.issues] : res.data.issues));
@@ -47,7 +45,7 @@ export default function TrendingPage() {
     } finally {
       if (!controller.signal.aborted) { setLoading(false); setAppending(false); }
     }
-  }, [category, city, lang]);
+  }, [category, city]);
 
   useEffect(() => {
     setLoading(true);
