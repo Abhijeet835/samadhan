@@ -820,6 +820,6 @@ Local verification passed with 214 server tests, 29 client tests, ten browser jo
 ### Manual test checklist
 1. Open /issues and expand the exam fee example. Check its description and requested outcome. Switch to Hindi and read the scholarship example.
 2. Filter for public policy and check the bus pass example. Switch to local reports and check the examples are hidden.
-3. In each practice consumer account, open /my-activity?tab=reported and check for two read-only examples.
+3. In each practice consumer account, open /my-activity?tab=reported and check for two read-only examples. Check that each shows the requested outcome without a resolution form.
 
-Local verification passed with 215 server tests, 29 client tests, 11 browser journeys, 14 smoke checks, both local startup checks, the client build and quality checks.
+Local verification passed with 215 server tests, 29 client tests, 12 browser journeys, 14 smoke checks, both local startup checks, the client build and quality checks.

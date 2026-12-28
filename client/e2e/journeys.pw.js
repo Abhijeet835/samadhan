@@ -181,6 +181,22 @@ test('bilingual example complaints open separately from real submissions and loc
   expect(failures).toEqual([]);
 });
 
+test('an example owner can read the outcome without being offered a resolution form', async ({ page, request }) => {
+  const failures = await localOnly(page);
+  const feed = await request.get('http://127.0.0.1:5102/api/issues?includeExamples=true');
+  const example = (await feed.json()).data.examples[0];
+  const id = '000000000000000000000001';
+  // Exercise the reporter view without exposing credentials for the private accounts.
+  await page.route('**/api/issues/' + id, route => route.fulfill({ json: { success: true, data: {
+    issue: { ...example, _id: id, exampleKey: 'exam-fee', scope: 'GENERAL', isSample: true, status: 'ACTIVE', createdAt: new Date().toISOString() },
+    viewer: { isAuthenticated: true, isReporter: true, canSupport: false, canEscalate: false }, updates: [],
+  } } }));
+  await page.goto('/issues/' + id);
+  await expect(page.locator('main article')).toContainText(example.desiredOutcome);
+  await expect(page.locator('main button, main form')).toHaveCount(0);
+  expect(failures).toEqual([]);
+});
+
 test('mobile Hindi browsing, local empty state and protected destination after sign-in', async ({ page }) => {
   const failures = await localOnly(page);
   await page.setViewportSize({ width: 375, height: 820 });

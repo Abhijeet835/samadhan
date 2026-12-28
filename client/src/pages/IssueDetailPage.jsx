@@ -113,7 +113,7 @@ export default function IssueDetailPage() {
           </details>}
         </div>}
         <div className="min-w-0 space-y-5">
-          {visible && <ResolutionCard issue={issue} viewer={viewer} onReload={reload} />}
+          {visible && !issue.exampleKey && <ResolutionCard issue={issue} viewer={viewer} onReload={reload} />}
           <section className="quiet-panel">
             <h2 className="mb-5 font-display text-2xl font-semibold">{t('issues.detail.timelineTitle')}</h2>
             <Timeline updates={updates} />
