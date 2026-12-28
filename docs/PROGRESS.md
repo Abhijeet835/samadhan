@@ -844,3 +844,5 @@ Local verification passed with 215 server tests, 29 client tests, 12 browser jou
 3. Check that one provider shows booking guidance and one complaint gets the full row. Confirm mobile navigation fits a 320 px screen.
 
 Local verification passed with 215 server tests, 30 client tests, 13 browser journeys, both startup checks and 14 smoke checks. Translation, accessibility, production build, offline asset and secret checks passed. The optional graphics bundle emits a size warning and is excluded from precaching.
+
+GitHub's first run returned a 409 while setting up unrelated streetlight reports for a lifecycle test. Replaced the random test coordinates with points about 540 metres apart. The targeted rejection test passes, and the production duplicate detector is unchanged.

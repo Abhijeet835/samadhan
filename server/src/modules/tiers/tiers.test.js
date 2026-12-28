@@ -72,12 +72,15 @@ const makeUser = async (overrides = {}) =>
 
 const tokenFor = (user) => generateAccessToken(createTokenPayload(user));
 
+// This suite keeps earlier issues in its replica set. Give unrelated streetlights
+// distinct positions so a random pair cannot trigger the real proximity check.
+let streetlight = 0;
 const issueBody = (overrides = {}) => ({
   title: 'Broken streetlight on MG Road',
   description: 'The streetlight outside number 42 has been dead for two weeks, making the lane unsafe at night.',
   category: 'STREETLIGHT',
   location: {
-    coordinates: [77.5946 + (Math.random() - 0.5) * 0.4, 12.9716 + (Math.random() - 0.5) * 0.4],
+    coordinates: [77.50 + streetlight++ * 0.005, 12.9716],
     address: '42 MG Road',
     city: 'Bengaluru',
     state: 'Karnataka',
@@ -107,7 +110,7 @@ const reportIssue = async (user, body) => {
     .post('/api/issues')
     .set('Authorization', `Bearer ${tokenFor(user)}`)
     .send(body);
-  expect(res.status).toBe(201);
+  expect(res.status, res.body.error?.code).toBe(201);
   return res.body.data.issue;
 };
 
